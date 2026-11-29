@@ -451,6 +451,12 @@ export interface MeDTO {
   location?: { lat: number; lng: number } | null;
   /** Set once they share location or continue without it during onboarding. */
   locationPromptAnsweredAt?: string | null;
+  /** How they said they heard about COMMONS. Empty when they skipped. */
+  heardAbout?: string | null;
+  /** Name they typed for who invited them. Empty when they skipped. */
+  invitedByName?: string | null;
+  /** Set once the signup questions have been shown, skipped or not. */
+  signupSurveyAnsweredAt?: string | null;
 }
 
 export interface NotificationPrefs {

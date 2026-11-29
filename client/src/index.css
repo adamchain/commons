@@ -4385,6 +4385,40 @@ a.plan-detail-meta:hover .plan-detail-meta-label {
 .age-era-tile.is-selected .age-era-label {
   color: #fff;
 }
+.hear-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.hear-option {
+  width: 100%;
+  text-align: left;
+  border-radius: var(--r-control);
+  padding: 12px 14px;
+  background: transparent;
+  border: 1.5px solid var(--tan-mid);
+  color: var(--ink);
+  font-weight: 650;
+  cursor: pointer;
+}
+.hear-option.is-selected {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+.hear-invite {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 20px;
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: var(--ink);
+}
+.hear-invite .onboarding-input {
+  font-weight: 500;
+}
 .age-confirm-row {
   display: flex;
   align-items: flex-start;

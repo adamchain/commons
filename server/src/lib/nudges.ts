@@ -1,81 +1,10 @@
-import { sendTransactionalSms } from "./sms.js";
 import { calendarDayInPlanZone, planEndTimestamp, planHasEnded, planStartTimestamp } from "./planTime.js";
 import { store, type PlanRecord } from "../store.js";
-import { findUserById, findUsersByIds } from "../userRepo.js";
 import { emit } from "./notify.js";
-import { DEFAULT_NOTIFICATION_PREFS, type NotificationPrefs } from "../types/shared.js";
-import { publicWebOrigin } from "./publicOrigin.js";
 import { evictInterestedFromClosedPlans } from "./planFull.js";
 
-function smsAllowed(
-  user: { notificationPrefs?: Partial<NotificationPrefs> } | undefined,
-  key: keyof NotificationPrefs,
-): boolean {
-  const prefs = { ...DEFAULT_NOTIFICATION_PREFS, ...(user?.notificationPrefs ?? {}) };
-  return prefs[key] !== false;
-}
-
 const REMINDER_SENT = new Set<string>();
-const REVIEW_SENT = new Set<string>();
 let lastWeekendNudgeDay: string | null = null;
-
-function appOrigin(): string {
-  return publicWebOrigin();
-}
-
-/** Notify users who previously joined plans at the same venue label (normalized name). */
-export async function onPlanCreatedVenueNudge(plan: PlanRecord): Promise<void> {
-  const venueKey = plan.location.name.trim().toLowerCase();
-  if (!venueKey || venueKey === "flexible location") return;
-
-  const previousVisitors = new Map<string, { phone: string; firstName: string }>();
-
-  for (const p of store.listPlans()) {
-    if (p.id === plan.id) continue;
-    if (p.location.name.trim().toLowerCase() !== venueKey) continue;
-    const parts = store.listParticipationsForPlan(p.id);
-    for (const row of parts) {
-      if (row.state !== "going") continue;
-      if (row.userId === plan.creatorId) continue;
-      const u = await findUserById(row.userId);
-      if (u && !previousVisitors.has(u.id) && smsAllowed(u, "postPlanNetworkNudge")) {
-        previousVisitors.set(u.id, { phone: u.phoneNumber, firstName: u.firstName || "there" });
-      }
-    }
-  }
-
-  const link = `${appOrigin()}/plans/${plan.id}`;
-  for (const [, { phone, firstName }] of previousVisitors) {
-    const body = `Hey ${firstName} — new plan at ${plan.location.name}: "${plan.title}". ${link}`;
-    try {
-      await sendTransactionalSms(phone, body);
-    } catch (e) {
-      console.error("[nudge] venue sms", e);
-    }
-    store.log("nudge_venue_sent", { planId: plan.id, to: phone });
-  }
-}
-
-/** “Interested” users get a text when a flexible / looking-for plan is locked in. */
-export async function notifyInterestedPlanLocked(plan: PlanRecord, hostFirstName: string): Promise<void> {
-  const interested = store
-    .listParticipationsForPlan(plan.id)
-    .filter((p) => p.state === "interested");
-  if (interested.length === 0) return;
-  const users = await findUsersByIds(interested.map((p) => p.userId));
-  const link = `${appOrigin()}/plans/${plan.id}`;
-  for (const row of interested) {
-    const u = users.get(row.userId);
-    if (!u || !smsAllowed(u, "lookingForRecovery")) continue;
-    const body = `${hostFirstName} locked in "${plan.title}" — ${plan.location.name}. Details in Commons. ${link}`;
-    try {
-      await sendTransactionalSms(u.phoneNumber, body);
-    } catch (e) {
-      console.error("[nudge] lock sms", e);
-    }
-    store.log("nudge_lock_in_sms", { planId: plan.id, toUserId: u.id });
-  }
-}
 
 /** Thursday / Friday: highlight a few upcoming plans in the user’s hoods (best-effort). */
 export async function runWeekendNudgeIfWeekendEve(): Promise<void> {
@@ -105,21 +34,13 @@ export async function runWeekendNudgeIfWeekendEve(): Promise<void> {
 
   const lines = upcoming.map((p) => `• ${p.title}`).join("\n");
   for (const u of store.listUsers()) {
-    if (!u.phoneNumber || seen.has(u.id)) continue;
+    if (seen.has(u.id)) continue;
     const hoods = u.neighborhoodIds?.length ? u.neighborhoodIds : u.neighborhoodId ? [u.neighborhoodId] : [];
     if (hoods.length === 0) continue;
     const set = new Set(hoods);
     const near = upcoming.some((p) => set.has(p.neighborhoodId));
     if (!near) continue;
     seen.add(u.id);
-    const body = `This weekend on Commons:\n${lines}\n${appOrigin()}/`;
-    if (smsAllowed(u, "weeklyFridayDigest")) {
-      try {
-        await sendTransactionalSms(u.phoneNumber, body);
-      } catch (e) {
-        console.error("[nudge] weekend sms", e);
-      }
-    }
     store.log("nudge_weekend_sent", { userId: u.id });
     await emit({
       userId: u.id,
@@ -133,7 +54,7 @@ export async function runWeekendNudgeIfWeekendEve(): Promise<void> {
   lastWeekendNudgeDay = dayKey;
 }
 
-/** ~2 hours before start — one SMS per user per plan. */
+/** ~2 hours before start — one in-app reminder per user per plan. */
 export async function runPlanReminders(): Promise<void> {
   const now = Date.now();
   const windowStart = now + 115 * 60 * 1000;
@@ -150,25 +71,11 @@ export async function runPlanReminders(): Promise<void> {
       .filter((p) => p.state === "going")
       .map((p) => p.userId);
     const userIds = Array.from(new Set([...going, plan.creatorId]));
-    const users = await findUsersByIds(userIds);
 
     for (const uid of userIds) {
       const key = `${plan.id}:${uid}`;
       if (REMINDER_SENT.has(key)) continue;
-      const u = users.get(uid);
-      if (!u) continue;
-      const body = `Reminder: "${plan.title}" is coming up soon at ${plan.location.name}. ${appOrigin()}/plans/${plan.id}`;
-      if (smsAllowed(u, "planInTwoHours")) {
-        try {
-          await sendTransactionalSms(u.phoneNumber, body);
-          REMINDER_SENT.add(key);
-          store.log("nudge_reminder_sent", { planId: plan.id, userId: uid });
-        } catch (e) {
-          console.error("[nudge] reminder sms", e);
-        }
-      } else {
-        REMINDER_SENT.add(key);
-      }
+      REMINDER_SENT.add(key);
       await emit({
         userId: uid,
         kind: "planInTwoHours",
@@ -214,39 +121,6 @@ export async function runPlanTomorrowReminders(): Promise<void> {
   }
 }
 
-/** After a plan ends — lightweight “how was it?” ping (SMS if configured). */
-export async function runPostPlanReviewPrompts(): Promise<void> {
-  const now = Date.now();
-  for (const plan of store.listPlans()) {
-    if (!planHasEnded(plan)) continue;
-    const endAt = planEndTimestamp(plan);
-    if (now < endAt || now - endAt > 2 * 60 * 60 * 1000) continue;
-
-    const going = store
-      .listParticipationsForPlan(plan.id)
-      .filter((p) => p.state === "going")
-      .map((p) => p.userId);
-    for (const uid of going) {
-      const key = `review:${plan.id}:${uid}`;
-      if (REVIEW_SENT.has(key)) continue;
-      const u = await findUserById(uid);
-      if (!u) continue;
-      const body = `How was "${plan.title}"? Open Commons to leave quick feedback. ${appOrigin()}/plans/${plan.id}`;
-      if (!smsAllowed(u, "planTomorrow")) {
-        REVIEW_SENT.add(key);
-        continue;
-      }
-      try {
-        await sendTransactionalSms(u.phoneNumber, body);
-        REVIEW_SENT.add(key);
-        store.log("nudge_post_review", { planId: plan.id, userId: uid });
-      } catch (e) {
-        console.error("[nudge] review sms", e);
-      }
-    }
-  }
-}
-
 /**
  * Day-of reminder — about 3 hours before the real start. Everyone Going + host.
  * An 8am ping used to fire for evening plans and read like the plan was soon.
@@ -285,17 +159,7 @@ export async function runDayOfReminders(): Promise<void> {
         planId: plan.id,
         dedupKey: `planDayOf:${plan.id}:${uid}`,
       });
-      if (created) {
-        DAY_OF_SENT.add(key);
-        const u = await findUserById(uid);
-        if (u?.phoneNumber) {
-          try {
-            await sendTransactionalSms(u.phoneNumber, `${body} ${appOrigin()}/plans/${plan.id}`);
-          } catch (e) {
-            console.error("[nudge] day-of sms", e);
-          }
-        }
-      }
+      if (created) DAY_OF_SENT.add(key);
     }
   }
 }
@@ -552,7 +416,6 @@ export function startNudgeSchedulers(): void {
     // The old 48h/24h "still full" notes stay off. Fullness removes people immediately.
     void runDidThisHappenPrompts().catch((e) => console.error(e));
     void runWeekendNudgeIfWeekendEve().catch((e) => console.error(e));
-    void runPostPlanReviewPrompts().catch((e) => console.error(e));
     // Looking-for recovery stays off. It retried the same dedup key every tick
     // and Mongo rejected the extra notification row.
   };

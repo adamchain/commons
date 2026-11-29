@@ -13,7 +13,7 @@ import { isNative } from "./platform";
 export const DEFAULT_META_PIXEL_ID = "1549893153826243";
 
 type MetaEventsPlugin = {
-  logCompleteRegistration: () => Promise<void>;
+  logCompleteRegistration: (opts?: { eventId?: string }) => Promise<void>;
 };
 
 const MetaEvents = registerPlugin<MetaEventsPlugin>("MetaEvents");
@@ -29,6 +29,7 @@ const FIRED = "commons_pixel_signup_fired";
 let started = false;
 let ready = false;
 let pendingSignup = false;
+let pendingEventId: string | undefined;
 let metaId: string | null = null;
 let gaId: string | null = null;
 let tiktokId: string | null = null;
@@ -112,10 +113,26 @@ function installTikTok(id: string): void {
   (ttq.page as () => void)();
 }
 
+/** The public site only. Railway preview URLs and localhost are not ours. */
+export function isPublicPixelHost(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname;
+  return host === "oncommons.co" || host === "www.oncommons.co";
+}
+
 function flushSignup(): void {
   if (!pendingSignup || !ready) return;
   pendingSignup = false;
-  if (metaId) callPixel("fbq", ["track", "CompleteRegistration"]);
+  const eventId = pendingEventId;
+  pendingEventId = undefined;
+  if (metaId) {
+    callPixel("fbq", [
+      "track",
+      "CompleteRegistration",
+      {},
+      eventId ? { eventID: eventId } : {},
+    ]);
+  }
   if (gaId) callPixel("gtag", ["event", "sign_up"]);
   if (tiktokId) {
     const pixel = win().ttq as { track?: (event: string) => void } | undefined;
@@ -126,6 +143,7 @@ function flushSignup(): void {
 /** Load whatever pixels the server has configured. No-op inside the iOS app. */
 export function installSignupPixels(): void {
   if (typeof window === "undefined" || isNative() || started) return;
+  if (!isPublicPixelHost()) return;
   started = true;
   void api<PixelConfig>("/api/app/pixels")
     .then((config) => {
@@ -153,31 +171,23 @@ export function installSignupPixels(): void {
 
 /** Another PageView after a client-side route change. The first one is the base pixel. */
 export function trackPageView(): void {
-  if (isNative()) return;
+  if (isNative() || !isPublicPixelHost()) return;
   callPixel("fbq", ["track", "PageView"]);
 }
 
 /** App Store badge / download button. No personal data. */
 export function trackAppStoreClick(): void {
-  if (isNative()) return;
+  if (isNative() || !isPublicPixelHost()) return;
   callPixel("fbq", ["track", "Lead", { content_name: "app_store_click" }]);
 }
 
-/** True only for an account that was just created, not a returning sign-in. */
-export function accountWasJustCreated(user: {
-  created?: boolean;
-  createdAt?: string;
-  onboardingComplete?: boolean;
-}): boolean {
-  if (user.created === true) return true;
-  if (user.created === false) return false;
-  if (user.onboardingComplete !== false || !user.createdAt) return false;
-  const age = Date.now() - new Date(user.createdAt).getTime();
-  return age >= 0 && age < 2 * 60 * 1000;
-}
-
-/** Fire once when someone creates an account. Web uses the Pixel; iOS uses the SDK. */
-export function trackSignup(): void {
+/**
+ * Fire once when someone finishes signup (profile, age, and terms), not when
+ * the phone code is accepted. Web uses the Pixel on oncommons.co. iOS uses
+ * the Meta SDK. `eventId` matches the server Conversions API event.
+ */
+export function trackSignup(eventId?: string): void {
+  if (!isNative() && !isPublicPixelHost()) return;
   try {
     if (sessionStorage.getItem(FIRED)) return;
     sessionStorage.setItem(FIRED, "1");
@@ -185,9 +195,10 @@ export function trackSignup(): void {
     /* ignore */
   }
   if (isNative()) {
-    void MetaEvents.logCompleteRegistration().catch(() => undefined);
+    void MetaEvents.logCompleteRegistration(eventId ? { eventId } : undefined).catch(() => undefined);
     return;
   }
+  pendingEventId = eventId;
   pendingSignup = true;
   flushSignup();
 }

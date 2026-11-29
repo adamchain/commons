@@ -15,7 +15,7 @@ import { clientPlatform, isNative } from "../lib/platform";
 import { getCurrentCoords } from "../lib/geolocate";
 import { signupAttributionPayload } from "../lib/attribution";
 import { hasOnboardingPhoto, needsOnboarding, safePostAuthPath } from "../lib/onboarding";
-import { accountWasJustCreated, trackAppStoreClick, trackSignup } from "../lib/pixels";
+import { trackAppStoreClick, trackSignup } from "../lib/pixels";
 import { LoadingScreen } from "../components/LoadingScreen";
 import { LegalContent } from "../components/LegalContent";
 import { BottomSheet } from "../components/ui/BottomSheet";
@@ -60,6 +60,7 @@ type Step =
   | "interests"
   | "profile"
   | "age"
+  | "survey"
   | "legal"
   | "welcome";
 
@@ -238,7 +239,6 @@ export function OnboardingPage() {
       const { token, ...me } = result;
       if (token) await setAuthToken(token);
       setUser(me);
-      if (accountWasJustCreated(me)) trackSignup();
       if (me.canAccessAdmin) {
         sessionStorage.setItem("commons_pending_admin_choice", "1");
         setStep("admin_choice");
@@ -258,6 +258,7 @@ export function OnboardingPage() {
       ageConfirmed?: boolean;
       location?: { lat: number; lng: number } | null;
       locationSharing?: false;
+      signupSurveyAnswered?: boolean;
     },
   ) {
     const me = await api<MeDTO>("/api/auth/me", {
@@ -479,21 +480,42 @@ export function OnboardingPage() {
         me={user}
         onSave={async (ageRange) => {
           await patchMe({ ageRange, ageConfirmed: true });
-          setStep("legal");
+          setStep("survey");
         }}
         onBack={() => setStep("profile")}
+      />
+    );
+  }
+  if (step === "survey") {
+    return (
+      <HearAboutStep
+        me={user}
+        onSave={async (heardAbout, invitedByName) => {
+          await patchMe({
+            heardAbout,
+            invitedByName,
+            signupSurveyAnswered: true,
+          });
+          setStep("legal");
+        }}
+        onBack={() => setStep("age")}
       />
     );
   }
   if (step === "legal") {
     return (
       <LegalConsentStep
-        onBack={() => setStep("age")}
+        onBack={() => setStep("survey")}
         onAgree={async () => {
           // Terms, Privacy, and the community guidelines are all accepted on this
           // one screen now, so stamp every consent flag and finish onboarding in a
           // single request. termsAccepted/privacyAccepted/guidelinesAcknowledged are
           // server-side action flags (they stamp *AcceptedAt), not MeDTO fields.
+          const eventId =
+            typeof crypto !== "undefined" && "randomUUID" in crypto
+              ? crypto.randomUUID()
+              : `reg_${Date.now()}`;
+          const ads = signupAttributionPayload();
           await api<MeDTO>("/api/auth/me", {
             method: "PATCH",
             body: JSON.stringify({
@@ -501,8 +523,12 @@ export function OnboardingPage() {
               privacyAccepted: true,
               guidelinesAcknowledged: true,
               onboardingComplete: true,
+              registrationEventId: eventId,
+              metaFbp: ads?.fbp,
+              metaFbc: ads?.fbc,
             }),
           });
+          trackSignup(eventId);
           // Set the step BEFORE refreshUser resolves so the completion guard
           // above sees "welcome" and doesn't redirect out from under it.
           const uid = user?.id;
@@ -613,6 +639,7 @@ function pickInitial(user: MeDTO | null): Step {
   // profile) jump past "Put a face to your name" just because firstName exists.
   if (!user.firstName.trim() || !hasOnboardingPhoto(user)) return "profile";
   if (!user.ageConfirmedAt) return "age";
+  if (!user.signupSurveyAnsweredAt) return "survey";
   // Terms, Privacy, and community-guidelines consent are all captured on the one
   // combined "legal" step, so any missing consent flag routes back to it.
   if (!user.termsAcceptedAt || !user.privacyAcceptedAt || !user.guidelinesAcknowledgedAt)
@@ -1247,6 +1274,106 @@ function ProfileStep({
           }}
         />
       )}
+    </OnboardingShell>
+  );
+}
+
+const HEAR_OPTIONS = [
+  "Instagram",
+  "TikTok",
+  "Facebook",
+  "A friend",
+  "A plan or community link",
+  "Google",
+  "Other",
+] as const;
+
+function HearAboutStep({
+  me,
+  onSave,
+  onBack,
+}: {
+  me: MeDTO | null;
+  onSave: (heardAbout: string, invitedByName: string) => Promise<void>;
+  onBack?: () => void;
+}) {
+  const [heard, setHeard] = useState(me?.heardAbout ?? "");
+  const [other, setOther] = useState(() =>
+    me?.heardAbout && !HEAR_OPTIONS.includes(me.heardAbout as (typeof HEAR_OPTIONS)[number])
+      ? me.heardAbout
+      : "",
+  );
+  const [invitedBy, setInvitedBy] = useState(me?.invitedByName ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pickedOther = heard === "Other" || (heard !== "" && !HEAR_OPTIONS.includes(heard as (typeof HEAR_OPTIONS)[number]));
+
+  return (
+    <OnboardingShell
+      title="How did you hear about COMMONS?"
+      subtitle="Optional. It helps us see what's working."
+      onBack={onBack}
+    >
+      <div className="hear-options">
+        {HEAR_OPTIONS.map((option) => {
+          const selected = option === "Other" ? pickedOther : heard === option;
+          return (
+            <button
+              key={option}
+              type="button"
+              className={`hear-option ${selected ? "is-selected" : ""}`}
+              onClick={() => {
+                setHeard(option);
+                setError(null);
+              }}
+              aria-pressed={selected}
+            >
+              {option}
+            </button>
+          );
+        })}
+      </div>
+      {pickedOther && (
+        <input
+          className="onboarding-input"
+          type="text"
+          maxLength={80}
+          placeholder="Where from?"
+          value={other}
+          onChange={(e) => setOther(e.target.value)}
+        />
+      )}
+      <label className="hear-invite">
+        <span>Who invited you?</span>
+        <input
+          className="onboarding-input"
+          type="text"
+          maxLength={80}
+          autoComplete="off"
+          placeholder="A first name is enough"
+          value={invitedBy}
+          onChange={(e) => setInvitedBy(e.target.value)}
+        />
+      </label>
+      {error && <div className="onboarding-error">{error}</div>}
+      <button
+        type="button"
+        className="btn-primary btn-block"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          const heardAbout = heard === "Other" ? other.trim() || "Other" : heard.trim();
+          try {
+            await onSave(heardAbout, invitedBy.trim());
+          } catch (e) {
+            setError(formatError(e));
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? "Saving…" : "Continue"}
+      </button>
     </OnboardingShell>
   );
 }

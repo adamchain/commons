@@ -143,7 +143,8 @@ export interface AdminDashboard {
     signupCount: number;
     sources: { label: string; count: number }[];
     joined: { web: number; app: number; webThenApp: number; unknown: number };
-    pixels: { meta: boolean; google: boolean; tiktok: boolean };
+    pixels: { meta: boolean; google: boolean; tiktok: boolean; capi: boolean };
+    heardAbout: { label: string; count: number }[];
     waitlist: { available: false; reason: string; formUrl: string };
   };
   communities: {
@@ -1230,6 +1231,7 @@ function buildAcquisition(input: {
   const ageCounts = new Map<string, number>(ageOrder.map((a) => [a.id, 0]));
   const hoodCounts = new Map<string, number>();
   const sourceCounts = new Map<string, number>();
+  const heardCounts = new Map<string, number>();
   const mobileIds = new Set(
     store
       .listAllDevices()
@@ -1244,6 +1246,8 @@ function buildAcquisition(input: {
     hoodCounts.set(hood, (hoodCounts.get(hood) ?? 0) + 1);
     const source = user.signupSource?.label?.trim() || "Not tracked yet";
     sourceCounts.set(source, (sourceCounts.get(source) ?? 0) + 1);
+    const heard = user.heardAbout?.trim();
+    if (heard) heardCounts.set(heard, (heardCounts.get(heard) ?? 0) + 1);
     if (user.signupPlatform === "web") {
       joined.web += 1;
       if (user.mobileOpenedAt || mobileIds.has(user.id)) joined.webThenApp += 1;
@@ -1314,7 +1318,11 @@ function buildAcquisition(input: {
       meta: /^[0-9]{5,20}$/.test(process.env.META_PIXEL_ID?.trim() || "1549893153826243"),
       google: /^G-[A-Z0-9]+$/i.test(process.env.GA_MEASUREMENT_ID?.trim() ?? ""),
       tiktok: /^[A-Za-z0-9]{10,40}$/.test(process.env.TIKTOK_PIXEL_ID?.trim() ?? ""),
+      capi: Boolean(process.env.META_CAPI_ACCESS_TOKEN?.trim()),
     },
+    heardAbout: [...heardCounts.entries()]
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
     waitlist: {
       available: false,
       reason: "Waitlist emails live in a Google Form and aren't stored on accounts, so this rate can't be calculated yet.",

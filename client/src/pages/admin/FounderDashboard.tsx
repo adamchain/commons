@@ -130,7 +130,8 @@ type Dashboard = {
     signupCount: number;
     sources: { label: string; count: number }[];
     joined: { web: number; app: number; webThenApp: number; unknown: number };
-    pixels: { meta: boolean; google: boolean; tiktok: boolean };
+    pixels: { meta: boolean; google: boolean; tiktok: boolean; capi: boolean };
+    heardAbout: { label: string; count: number }[];
     waitlist: { available: false; reason: string; formUrl: string };
   };
   communities: {
@@ -1122,7 +1123,10 @@ function pixelStatus(pixels: Dashboard["acquisition"]["pixels"]): string {
     on.length === 0
       ? "Ad pixels are off until META_PIXEL_ID, GA_MEASUREMENT_ID, or TIKTOK_PIXEL_ID is set."
       : `${on.join(", ")} ${on.length === 1 ? "pixel is" : "pixels are"} on.`;
-  return `${pixelsLine} Each bar is the first link opened before the account was created. A link can add its own row with ?from= on the URL, which is how a QR code or a flyer shows up. Older accounts say Not tracked yet.`;
+  const capiLine = pixels.capi
+    ? " Signups are also sent from the server."
+    : " Server signups stay off until META_CAPI_ACCESS_TOKEN is set.";
+  return `${pixelsLine}${capiLine} CompleteRegistration fires when signup is finished, and only on oncommons.co. Each bar is the first link opened before the account was created. A link can add its own row with ?from= on the URL, which is how a QR code or a flyer shows up. Older accounts say Not tracked yet.`;
 }
 
 function webThenAppCopy(joined: Dashboard["acquisition"]["joined"]): string {
@@ -1190,6 +1194,17 @@ function Acquisition({ data }: { data: Dashboard }) {
             </div>
             <HBars rows={a.sources} />
             <p className="fdash-note">{pixelStatus(a.pixels)}</p>
+          </article>
+          <article className="fdash-card">
+            <div className="fdash-card-head">
+              <h2>How they said they heard about us</h2>
+              <span className="fdash-card-sub">{a.heardAbout.reduce((sum, row) => sum + row.count, 0)}</span>
+            </div>
+            {a.heardAbout.length === 0 ? (
+              <p className="fdash-muted">The signup question is live. Answers show up here once people finish signing up. Older accounts were not asked.</p>
+            ) : (
+              <HBars rows={a.heardAbout} />
+            )}
           </article>
           <article className="fdash-card">
             <div className="fdash-card-head">

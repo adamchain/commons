@@ -22,7 +22,6 @@ import {
   type PlanVisibility,
   type PublicUser,
 } from "../types/shared.js";
-import { onPlanCreatedVenueNudge, notifyInterestedPlanLocked } from "../lib/nudges.js";
 import { emit } from "../lib/notify.js";
 import {
   forgetSpotWaitlist,
@@ -680,7 +679,6 @@ plansRouter.post("/", requireAuth, async (req, res) => {
   }
 
   store.log("plan_created", { planId: plan.id, creatorId: userId, coHosts: coHostIds.length });
-  void onPlanCreatedVenueNudge(plan).catch((err) => console.error("[nudge] venue", err));
   res.status(201).json(await planSummary(plan, userId));
   void (async () => {
     const hostName = me.firstName || "Someone";
@@ -1376,9 +1374,6 @@ plansRouter.post("/:id/lock", requireAuth, async (req, res) => {
   }
 
   res.json(await planSummary(updated, userId));
-  void notifyInterestedPlanLocked(updated, hostName).catch((err) => {
-    console.error("[plans] lock notify failed", err instanceof Error ? err.message : err);
-  });
 });
 
 plansRouter.get("/:id", requireAuth, async (req, res) => {

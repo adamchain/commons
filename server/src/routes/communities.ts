@@ -263,7 +263,7 @@ function memberDTO(
 ): CommunityMemberDTO {
   const dto: CommunityMemberDTO = {
     user: publicFor(m.userId, users),
-    role: m.userId === organizerId ? "organizer" : m.role,
+    role: m.userId === organizerId ? "organizer" : "member",
     status: m.status,
     screeningAnswer: includeAnswer ? m.screeningAnswer ?? null : null,
     joinedAt: m.joinedAt,
@@ -815,18 +815,28 @@ communitiesRouter.post("/:id/transfer-organizer", requireAuth, async (req, res) 
     res.status(404).json({ error: "Community not found" });
     return;
   }
+  const newOrganizerId = String(req.body?.newOrganizerId ?? "").trim();
+  if (!newOrganizerId) {
+    res.status(400).json({ error: "Pick another active member to take over" });
+    return;
+  }
+  // The handoff already landed and the phone never got the response.
+  // A retry from the person who just left would otherwise 403.
+  if (newOrganizerId === community.organizerId) {
+    res.json({ ok: true, newOrganizerId });
+    return;
+  }
   const viewerIsAdmin = await isCommonsAdmin(userId);
   if (!isCommunityOrganizer(community, userId) && !viewerIsAdmin) {
     res.status(403).json({ error: "Only the organizer can transfer this community" });
     return;
   }
-  const newOrganizerId = String(req.body?.newOrganizerId ?? "");
-  if (!newOrganizerId || newOrganizerId === community.organizerId) {
-    res.status(400).json({ error: "Pick another active member to take over" });
-    return;
-  }
-  const targetMembership = store.findCommunityMembership(community.id, newOrganizerId);
-  if (!targetMembership || targetMembership.status !== "active") {
+  const targetRows = store
+    .listCommunityMembers(community.id)
+    .filter((m) => m.userId === newOrganizerId);
+  const targetMembership =
+    targetRows.find((m) => m.status === "active" || m.status == null) ?? targetRows[0];
+  if (!targetMembership || (targetMembership.status != null && targetMembership.status !== "active")) {
     res.status(400).json({ error: "New organizer must be an active member first" });
     return;
   }
@@ -837,15 +847,16 @@ communitiesRouter.post("/:id/transfer-organizer", requireAuth, async (req, res) 
   }
 
   const previousOrganizerId = community.organizerId;
-  store.transferCommunityOrganizer(community.id, newOrganizerId);
   // Outgoing organizer leaves after handoff. A COMMONS admin transferring on
   // someone else's behalf demotes the old organizer to member instead.
-  if (previousOrganizerId === userId) {
-    store.removeCommunityMembership(community.id, userId);
-  }
+  store.transferCommunityOrganizer(community.id, newOrganizerId, {
+    departingUserId: previousOrganizerId === userId ? userId : undefined,
+  });
 
   if (community.chatEnabled) {
-    store.ensureCommunityConversation(community.id, [newOrganizerId]);
+    store.ensureCommunityConversation(community.id, [newOrganizerId], {
+      rejoinIds: [newOrganizerId],
+    });
   }
 
   store.log("community_organizer_transferred", {
@@ -854,8 +865,7 @@ communitiesRouter.post("/:id/transfer-organizer", requireAuth, async (req, res) 
     to: newOrganizerId,
     by: userId,
   });
-  const updated = store.findCommunityById(community.id)!;
-  res.json({ ok: true, newOrganizerId, community: await toCommunityDTO(updated, userId) });
+  res.json({ ok: true, newOrganizerId });
   void emit({
     userId: newOrganizerId,
     kind: "communityRequestApproved",

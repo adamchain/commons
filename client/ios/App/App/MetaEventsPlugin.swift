@@ -32,11 +32,16 @@ enum MetaAppEvents {
         }
     }
 
-    static func logCompleteRegistration() {
+    static func logCompleteRegistration(eventId: String?) {
         guard isConfigured else { return }
-        AppEvents.shared.logEvent(.completedRegistration, parameters: [
+        let params: [AppEvents.ParameterName: Any] = [
             AppEvents.ParameterName.registrationMethod: "phone",
-        ])
+        ]
+        if let eventId, !eventId.isEmpty {
+            AppEvents.shared.logEvent(.completedRegistration, parameters: params, eventId: eventId)
+        } else {
+            AppEvents.shared.logEvent(.completedRegistration, parameters: params)
+        }
     }
 }
 
@@ -49,7 +54,7 @@ public class MetaEventsPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     @objc func logCompleteRegistration(_ call: CAPPluginCall) {
-        MetaAppEvents.logCompleteRegistration()
+        MetaAppEvents.logCompleteRegistration(eventId: call.getString("eventId"))
         call.resolve()
     }
 }

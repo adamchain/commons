@@ -1855,15 +1855,39 @@ function MembersTab({
   onCountChange: () => Promise<void>;
 }) {
   const { user } = useAuth();
+  const navigate = useNavigate();
   // Real organizer only (same as P0 non-member-permissions fix — never admin).
   const canManage = community.isOrganizer;
-  const organizer = members.find((m) => m.role === "organizer") ?? members[0];
+  const organizer =
+    members.find((m) => m.user.id === community.organizer.id) ??
+    members.find((m) => m.role === "organizer") ??
+    members[0];
   const rest = members.filter((m) => m.user.id !== organizer?.user.id);
+  const [handoff, setHandoff] = useState<CommunityMemberDTO | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [handoffErr, setHandoffErr] = useState<string | null>(null);
 
   async function remove(userId: string) {
     if (!canManage) return;
     await api(`/api/communities/${community.id}/members/${userId}`, { method: "DELETE" });
     await onCountChange();
+  }
+
+  async function confirmHandoff() {
+    if (!handoff) return;
+    setHandoffBusy(true);
+    setHandoffErr(null);
+    try {
+      await api(`/api/communities/${community.id}/transfer-organizer`, {
+        method: "POST",
+        body: JSON.stringify({ newOrganizerId: handoff.user.id }),
+      });
+      navigate("/communities");
+    } catch (e) {
+      setHandoffErr(cleanError(e));
+    } finally {
+      setHandoffBusy(false);
+    }
   }
 
   function memberRow(m: CommunityMemberDTO, roleLabel: string, opts?: { canRemove?: boolean }) {
@@ -1899,6 +1923,19 @@ function MembersTab({
             status={m.networkStatus}
             requestReceived={m.networkRequestReceived}
           />
+          {opts?.canRemove && (
+            <button
+              type="button"
+              className="cmy-member-chip cmy-member-chip--ghost"
+              disabled={handoffBusy}
+              onClick={() => {
+                setHandoffErr(null);
+                setHandoff(m);
+              }}
+            >
+              Transfer
+            </button>
+          )}
           {opts?.canRemove && (
             <button
               type="button"
@@ -1950,6 +1987,35 @@ function MembersTab({
             members={members}
             onCountChange={onCountChange}
           />
+        )}
+
+        {handoff && (
+          <div className="cmy-danger-zone" role="group">
+            <h3 className="cmy-danger-title">Hand off & leave</h3>
+            <p className="cmy-danger-copy">
+              Make {handoff.user.firstName} the organizer of &ldquo;{community.name}&rdquo;?
+              You&apos;ll leave the community.
+            </p>
+            {handoffErr && <p className="cmy-err">{handoffErr}</p>}
+            <div className="cmy-danger-actions">
+              <button
+                type="button"
+                className="cmy-btn cmy-btn--ghost"
+                disabled={handoffBusy}
+                onClick={() => setHandoff(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="cmy-btn cmy-btn--primary"
+                disabled={handoffBusy}
+                onClick={() => void confirmHandoff()}
+              >
+                {handoffBusy ? "Handing off…" : `Hand off to ${handoff.user.firstName}`}
+              </button>
+            </div>
+          </div>
         )}
 
         <ul className="cmy-member-list">
@@ -2627,7 +2693,9 @@ function OrganizerExitControls({
   onLeft: () => void;
   onDeleted: () => void;
 }) {
-  const members = allMembers.filter((m) => m.role !== "organizer");
+  const members = allMembers.filter(
+    (m) => m.user.id !== community.organizer.id && m.status !== "pending",
+  );
   const [transferOpen, setTransferOpen] = useState(false);
   const [pendingTransfer, setPendingTransfer] = useState<CommunityMemberDTO | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);

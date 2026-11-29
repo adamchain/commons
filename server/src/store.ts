@@ -51,7 +51,18 @@ export interface UserRecord {
     utmCampaign?: string;
     referrer?: string;
     landingPath?: string;
+    fbclid?: string;
+    ttclid?: string;
+    gclid?: string;
+    fbp?: string;
+    fbc?: string;
   } | null;
+  /** Optional answer to "How did you hear about COMMONS?" */
+  heardAbout?: string | null;
+  /** Optional answer to "Who invited you?" */
+  invitedByName?: string | null;
+  /** Set when they pass the signup questions, including if they leave them blank. */
+  signupSurveyAnsweredAt?: string | null;
   /** Where the account was created. Missing on accounts from before this was stored. */
   signupPlatform?: "web" | "ios" | "android" | null;
   /** Set when a web signup later opens the iOS or Android app. */
@@ -2585,22 +2596,35 @@ export const store = {
   },
 
   /**
-   * Hand organizer to an active member. Demotes the previous organizer's
-   * membership to `member` (caller removes it separately when leaving).
+   * Hand organizer to an active member. Any other row still marked
+   * `organizer` is demoted — a stale role was hiding that person from the
+   * transfer picker. When `departingUserId` is set (the organizer leaving
+   * as part of the handoff), that membership is removed instead of demoted
+   * so a follow-up role write can't recreate them.
    */
   transferCommunityOrganizer(
     communityId: string,
     newOrganizerId: string,
+    opts?: { departingUserId?: string },
   ): CommunityRecord | undefined {
     const community = snapshot.communities.find((c) => c.id === communityId);
     if (!community) return undefined;
-    const previousOrganizerId = community.organizerId;
-    if (previousOrganizerId === newOrganizerId) return community;
+    if (community.organizerId === newOrganizerId) return community;
 
     community.organizerId = newOrganizerId;
-    mongoMirror.upsertCommunity(community);
+    mongoMirror.patchCommunity(community.id, { organizerId: newOrganizerId });
 
-    const incoming = this.findCommunityMembership(communityId, newOrganizerId);
+    const departingUserId = opts?.departingUserId;
+    const incoming =
+      snapshot.communityMembers.find(
+        (m) =>
+          m.communityId === communityId &&
+          m.userId === newOrganizerId &&
+          (m.status === "active" || m.status == null),
+      ) ??
+      snapshot.communityMembers.find(
+        (m) => m.communityId === communityId && m.userId === newOrganizerId,
+      );
     if (incoming) {
       incoming.role = "organizer";
       incoming.status = "active";
@@ -2614,13 +2638,20 @@ export const store = {
       });
     }
 
-    const outgoing = this.findCommunityMembership(communityId, previousOrganizerId);
-    if (outgoing && outgoing.userId !== newOrganizerId) {
-      outgoing.role = "member";
-      mongoMirror.upsertCommunityMember(outgoing);
+    for (const row of snapshot.communityMembers) {
+      if (row.communityId !== communityId || row.userId === newOrganizerId) continue;
+      if (departingUserId && row.userId === departingUserId) continue;
+      if (row.role !== "organizer") continue;
+      row.role = "member";
+      mongoMirror.upsertCommunityMember(row);
     }
 
     persist();
+    if (departingUserId && departingUserId !== newOrganizerId) {
+      this.removeCommunityMembership(communityId, departingUserId);
+    } else {
+      this.recountCommunityMembers(communityId);
+    }
     return community;
   },
 
@@ -2685,7 +2716,7 @@ export const store = {
   },
   listActiveCommunityMembers(communityId: string): CommunityMemberRecord[] {
     return snapshot.communityMembers.filter(
-      (m) => m.communityId === communityId && m.status === "active",
+      (m) => m.communityId === communityId && (m.status === "active" || m.status == null),
     );
   },
   listPendingCommunityMembers(communityId: string): CommunityMemberRecord[] {
@@ -2744,7 +2775,7 @@ export const store = {
     const community = snapshot.communities.find((c) => c.id === communityId);
     if (!community) return;
     community.memberCount = snapshot.communityMembers.filter(
-      (m) => m.communityId === communityId && m.status === "active",
+      (m) => m.communityId === communityId && (m.status === "active" || m.status == null),
     ).length;
     mongoMirror.upsertCommunity(community);
   },

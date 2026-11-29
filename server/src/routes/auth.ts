@@ -26,11 +26,18 @@ import { nextNetworkPrompt, otherGoingIds, userWasGoing } from "../lib/networkPr
 import { emit } from "../lib/notify.js";
 import { textBlockedReason } from "../lib/contentFilter.js";
 import { isLaunchAccessCode } from "../lib/accessCodes.js";
+import { sendCompleteRegistration } from "../lib/metaConversions.js";
 
 function clipAttr(value: unknown, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const text = value.trim().slice(0, max);
   return text || undefined;
+}
+
+function clipToken(value: unknown, max: number): string | undefined {
+  const text = clipAttr(value, max);
+  if (!text || !/^[A-Za-z0-9._~:-]+$/.test(text)) return undefined;
+  return text;
 }
 
 function cleanPlatform(raw: unknown): UserRecord["signupPlatform"] {
@@ -51,6 +58,11 @@ function cleanSignupSource(raw: unknown): UserRecord["signupSource"] {
     utmCampaign: clipAttr(body.utmCampaign, 120),
     referrer: clipAttr(body.referrer, 120),
     landingPath: clipAttr(body.landingPath, 200),
+    fbclid: clipToken(body.fbclid, 200),
+    ttclid: clipToken(body.ttclid, 200),
+    gclid: clipToken(body.gclid, 200),
+    fbp: clipToken(body.fbp, 120),
+    fbc: clipToken(body.fbc, 200),
   };
 }
 
@@ -173,6 +185,9 @@ export function meFromUser(user: UserRecord): MeDTO {
         ? { lat: user.locationLat, lng: user.locationLng }
         : null,
     locationPromptAnsweredAt: user.locationPromptAnsweredAt ?? null,
+    heardAbout: user.heardAbout ?? null,
+    invitedByName: user.invitedByName ?? null,
+    signupSurveyAnsweredAt: user.signupSurveyAnsweredAt ?? null,
   };
 }
 
@@ -480,6 +495,7 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
   if (req.body?.avatarPhotoDataUrl === null) patch.avatarPhotoDataUrl = null;
   if (typeof req.body?.avatarParams === "string") patch.avatarParams = req.body.avatarParams;
   if (req.body?.avatarParams === null) patch.avatarParams = null;
+  let registrationEventId: string | undefined;
   if (typeof req.body?.onboardingComplete === "boolean") {
     // Photo is required to finish onboarding — reject completion without one so
     // Path B (cleared local data / partial profiles) can't skip the photo step.
@@ -494,8 +510,21 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
         res.status(400).json({ error: "Add a photo to finish onboarding" });
         return;
       }
+      if (existing && !existing.onboardingComplete) {
+        const eventId = clipToken(req.body?.registrationEventId, 80);
+        if (eventId && eventId.length >= 8) registrationEventId = eventId;
+      }
     }
     patch.onboardingComplete = req.body.onboardingComplete;
+  }
+  if (typeof req.body?.heardAbout === "string") {
+    patch.heardAbout = clipAttr(req.body.heardAbout, 80) ?? "";
+  }
+  if (typeof req.body?.invitedByName === "string") {
+    patch.invitedByName = clipAttr(req.body.invitedByName, 80) ?? "";
+  }
+  if (req.body?.signupSurveyAnswered === true) {
+    patch.signupSurveyAnsweredAt = new Date().toISOString();
   }
   if (req.body?.guidelinesAcknowledged === true) {
     patch.guidelinesAcknowledgedAt = new Date().toISOString();
@@ -555,12 +584,32 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
     const existing = (await findUserById(userId))?.notificationPrefs ?? {};
     patch.notificationPrefs = { ...existing, ...next };
   }
-  const blockedText = textBlockedReason(patch.firstName, patch.lastName, patch.bio);
+  const blockedText = textBlockedReason(patch.firstName, patch.lastName, patch.bio, patch.heardAbout, patch.invitedByName);
   if (blockedText) {
     res.status(400).json({ error: blockedText });
     return;
   }
   await updateUser(userId, patch);
+  if (registrationEventId) {
+    const saved = await findUserById(userId);
+    if (saved) {
+      const origin = req.get("origin");
+      const ip = req.ip?.replace(/^::ffff:/, "");
+      void sendCompleteRegistration({
+        eventId: registrationEventId,
+        platform: saved.signupPlatform ?? null,
+        phoneNumber: saved.phoneNumber,
+        userId: saved.id,
+        origin,
+        ip,
+        userAgent: req.get("user-agent"),
+        fbp: clipToken(req.body?.metaFbp, 120) ?? saved.signupSource?.fbp,
+        fbc: clipToken(req.body?.metaFbc, 200) ?? saved.signupSource?.fbc,
+      }).catch((err) => {
+        console.error("[meta] conversions api failed", err instanceof Error ? err.message : "");
+      });
+    }
+  }
   // Auto-join the forum for each interest the user just saved (onboarding or
   // Settings → Interests). Never auto-leaves — see syncForumMembershipsFromInterests.
   if (patch.interests) {

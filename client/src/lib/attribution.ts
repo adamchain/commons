@@ -16,6 +16,11 @@ export type SignupAttribution = {
   utmCampaign?: string;
   referrer?: string;
   landingPath?: string;
+  fbclid?: string;
+  ttclid?: string;
+  gclid?: string;
+  fbp?: string;
+  fbc?: string;
 };
 
 export type JoinChannel = "sms" | "facebook" | "instagram" | "whatsapp" | "x";
@@ -24,6 +29,23 @@ function clip(value: string | null | undefined, max: number): string | undefined
   const text = value?.trim();
   if (!text) return undefined;
   return text.slice(0, max);
+}
+
+function clickId(value: string | null | undefined, max: number): string | undefined {
+  const text = clip(value, max);
+  if (!text || !/^[A-Za-z0-9._~:-]+$/.test(text)) return undefined;
+  return text;
+}
+
+function cookieValue(name: string): string | undefined {
+  try {
+    for (const part of document.cookie.split("; ")) {
+      if (part.startsWith(`${name}=`)) return decodeURIComponent(part.slice(name.length + 1));
+    }
+  } catch {
+    /* private mode */
+  }
+  return undefined;
 }
 
 function cleanLabel(raw: string): string {
@@ -109,6 +131,9 @@ function fromLocation(href: string, referrer: string, native: boolean): SignupAt
     utmCampaign: clip(url.searchParams.get("utm_campaign"), 120),
     referrer: clip(referrer, 120),
     landingPath,
+    fbclid: clickId(url.searchParams.get("fbclid"), 200),
+    ttclid: clickId(url.searchParams.get("ttclid"), 200),
+    gclid: clickId(url.searchParams.get("gclid"), 200),
   };
 }
 
@@ -171,9 +196,29 @@ export function noteAppLanding(path: string): void {
     existing.label === "Direct" ||
     existing.label === "App";
   const stronger = next.label !== "Direct" && next.label !== "App";
-  if (blank && stronger && !existing.utmSource) write({ ...next, referrer: existing.referrer });
+  if (blank && stronger && !existing.utmSource) {
+    write({
+      ...next,
+      referrer: existing.referrer,
+      fbclid: next.fbclid ?? existing.fbclid,
+      ttclid: next.ttclid ?? existing.ttclid,
+      gclid: next.gclid ?? existing.gclid,
+      fbp: existing.fbp,
+      fbc: existing.fbc,
+    });
+  }
 }
 
+/** The saved first touch, plus the Meta cookies if the pixel has set them since. */
 export function signupAttributionPayload(): SignupAttribution | undefined {
-  return read() ?? undefined;
+  const row = read();
+  if (!row) return undefined;
+  const fbp = clickId(cookieValue("_fbp"), 120) ?? row.fbp;
+  const fbc =
+    clickId(cookieValue("_fbc"), 200) ??
+    row.fbc ??
+    (row.fbclid ? `fb.1.${Date.now()}.${row.fbclid}`.slice(0, 200) : undefined);
+  const next = { ...row, fbp, fbc };
+  if (fbp !== row.fbp || fbc !== row.fbc) write(next);
+  return next;
 }
