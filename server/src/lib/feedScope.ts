@@ -27,22 +27,29 @@ export function combinedNeighborhoodScope(me: UserRecord): string[] | null {
   return set.size > 0 ? [...set] : null;
 }
 
-/** Seeded fake accounts, including the +1 555 demo block. */
+/**
+ * Seeded fake accounts. A `verify` account is never demo, even if the phone
+ * looks like the old 555 block — that plan is a real member's.
+ * Rows from before `accountSource` existed are demo only when the phone is
+ * the fictional 555-555 seed block.
+ */
 export function isDemoAccount(
   user: { accountSource?: string; phoneNumber?: string } | null | undefined,
 ): boolean {
   if (!user) return false;
+  if (user.accountSource === "verify") return false;
   if (user.accountSource === "seed") return true;
   return (user.phoneNumber ?? "").startsWith("+1555555");
 }
 
 /**
- * Demo plans stay available to the account that posted them and to other demo
- * accounts (App Review). Everyone else — the live feed — does not see them.
+ * Hide a plan only when its host is a demo account.
+ * The host always sees their own plan. Other demo accounts (App Review) still
+ * see the sample feed. A real member's plan stays up for everyone else,
+ * whatever the title says.
  */
 export function demoPlanHiddenFrom(plan: PlanRecord, viewer: UserRecord | null | undefined): boolean {
-  if (viewer && (isDemoAccount(viewer) || plan.creatorId === viewer.id)) return false;
-  if (/\(demo\)/i.test(plan.title ?? "")) return true;
+  if (viewer && (plan.creatorId === viewer.id || isDemoAccount(viewer))) return false;
   return isDemoAccount(store.findUserById(plan.creatorId));
 }
 
