@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { api, parseApiError } from "../api/http";
 import { FLEXIBLE_DATE_PLACEHOLDER, thisWeekAnchorDate } from "../lib/planTime";
-import { formatPlaceAddress, formatPlanDate, formatPlanTime, normalizeHttpUrl } from "../lib/format";
+import { formatPlaceAddress, formatPlanDate, normalizeHttpUrl } from "../lib/format";
 import { Avatar } from "../components/Avatar";
 import { CoverLibraryModal } from "../components/CoverLibraryModal";
 import { LocationAutocomplete } from "../components/LocationAutocomplete";
@@ -25,6 +25,7 @@ import { fileToResizedDataUrl } from "../lib/imageResize";
 import { pickPhotoNative } from "../lib/photoPicker";
 import { isNative } from "../lib/platform";
 import { NumberPicker } from "../components/NumberPicker";
+import { TimePicker } from "../components/TimePicker";
 import { interestVisual } from "../lib/interestIcons";
 import {
   INTEREST_LABELS,
@@ -42,9 +43,10 @@ const today = (): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
-/** Default plan time = now + 1 hour (rounded to the minute). */
+/** Default plan time = now + 1 hour, on a 5-minute mark so the picker has no stray minute. */
 const defaultPlanTime = (): string => {
   const d = new Date(Date.now() + 60 * 60 * 1000);
+  d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
@@ -1339,25 +1341,17 @@ export function CreatePlanPage() {
             </div>
             <div className="plan-meta-row plan-meta-row--edit">
               <span className="plan-meta-icon" aria-hidden="true"><Clock size={18} strokeWidth={1.8} /></span>
-              <label className="plan-meta-text" htmlFor="time">
+              <label className="plan-meta-text">
                 <span className="plan-meta-label">Time</span>
                 {form.isFlexibleTime ? (
                   <span className="plan-meta-value is-placeholder">Open</span>
                 ) : (
-                  <span className="plan-meta-value-hit">
-                    <span className={`plan-meta-value ${!form.time ? "is-placeholder" : ""}`}>
-                      {form.time ? formatPlanTime(form.time, false) : "Pick a time"}
-                    </span>
-                    <input
-                      id="time"
-                      className="plan-meta-native-input"
-                      type="time"
-                      min={!form.isFlexibleDate && form.date === today() ? nowTime() : undefined}
-                      value={form.time}
-                      aria-invalid={Boolean(timeError)}
-                      onChange={(e) => setForm((f) => ({ ...f, time: e.target.value }))}
-                    />
-                  </span>
+                  <TimePicker
+                    id="time"
+                    value={form.time}
+                    invalid={Boolean(timeError)}
+                    onChange={(time) => setForm((f) => ({ ...f, time }))}
+                  />
                 )}
               </label>
               {!lockFromId && (
