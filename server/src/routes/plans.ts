@@ -1390,7 +1390,7 @@ plansRouter.get("/:id", requireAuth, async (req, res) => {
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
-  if (demoPlanHiddenFrom(plan, me) || (plan.creatorId !== me.id && store.isBlockedEitherWay(me.id, plan.creatorId))) {
+  if (demoPlanHiddenFrom(plan, me, { keepForHost: true }) || (plan.creatorId !== me.id && store.isBlockedEitherWay(me.id, plan.creatorId))) {
     res.status(404).json({ error: "Plan not found" });
     return;
   }

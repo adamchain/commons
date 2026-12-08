@@ -15,6 +15,7 @@ import { CommunityShareSheet } from "../components/ShareSheet";
 import { BottomSheet } from "../components/ui/BottomSheet";
 import { PlanSafetyMenu } from "../components/PlanSafetyMenu";
 import { useAuth } from "../context/AuthContext";
+import { withoutMarkedDemoPlans } from "../lib/demoPlans";
 import {
   ALL_COMMUNITY_CATEGORIES,
   COMMUNITY_CATEGORY_LABELS,
@@ -1606,7 +1607,7 @@ function EventsTab({
 
   const load = useCallback(async () => {
     const r = await api<PlanDTO[]>(`/api/communities/${community.id}/events`);
-    setPlans(r);
+    setPlans(withoutMarkedDemoPlans(r));
     setLoaded(true);
   }, [community.id]);
 

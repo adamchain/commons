@@ -32,6 +32,7 @@ import { storeUrlForDevice } from "../lib/appStore";
 import { Avatar } from "../components/Avatar";
 import { EmptyCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
+import { withoutMarkedDemoPlans } from "../lib/demoPlans";
 import { formatRelative } from "../lib/format";
 import type { NavFromState } from "../lib/navState";
 import type { NotificationDTO, NotificationKind, PlanDTO } from "../types/shared";
@@ -82,8 +83,9 @@ export function NotificationsPage() {
     if (!user) return;
     void api<PlanDTO[]>("/api/plans")
       .then((plans) => {
-        setDigestPlans(plans);
-        setHasPlans(plans.some((p) => p.creator.id === user.id || p.myState !== null));
+        const live = withoutMarkedDemoPlans(plans);
+        setDigestPlans(live);
+        setHasPlans(live.some((p) => p.creator.id === user.id || p.myState !== null));
       })
       .catch(() => {
         setDigestPlans([]);

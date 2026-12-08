@@ -15,6 +15,7 @@ import wordmark from "../assets/wordmark.png";
 import { api } from "../api/http";
 import { clearAuthToken } from "../api/authToken";
 import { useAuth } from "../context/AuthContext";
+import { withoutMarkedDemoPlans } from "../lib/demoPlans";
 import { needsOnboarding } from "../lib/onboarding";
 import { formatPlanWhenWhereLine, planHeadline } from "../lib/format";
 import { planBelongsInPast } from "../lib/planTime";
@@ -96,7 +97,7 @@ export function WebAppShell() {
     let cancelled = false;
     void api<PlanDTO[]>("/api/plans")
       .then((rows) => {
-        if (!cancelled) setPlans(rows);
+        if (!cancelled) setPlans(withoutMarkedDemoPlans(rows));
       })
       .catch(() => {
         if (!cancelled) setPlans([]);

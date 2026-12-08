@@ -42,13 +42,25 @@ export function isDemoAccount(
   return (user.phoneNumber ?? "").startsWith("+1555555");
 }
 
+/** Titles marked "(demo)" are sample plans, even when a real member posted them. */
+export function isMarkedDemoPlan(plan: { title?: string | null }): boolean {
+  return /\(\s*demo\s*\)/i.test(plan.title ?? "");
+}
+
 /**
- * Hide a plan only when its host is a demo account.
- * The host always sees their own plan. Other demo accounts (App Review) still
- * see the sample feed. A real member's plan stays up for everyone else,
- * whatever the title says.
+ * Off the live feed when the title is marked "(demo)", or when the host is a
+ * seed account. A real member's plan with a normal title stays up.
+ * `keepForHost` leaves the host a way to open their own marked plan and cancel it.
  */
-export function demoPlanHiddenFrom(plan: PlanRecord, viewer: UserRecord | null | undefined): boolean {
+export function demoPlanHiddenFrom(
+  plan: PlanRecord,
+  viewer: UserRecord | null | undefined,
+  opts?: { keepForHost?: boolean },
+): boolean {
+  if (isMarkedDemoPlan(plan)) {
+    if (opts?.keepForHost && viewer && plan.creatorId === viewer.id) return false;
+    return true;
+  }
   if (viewer && (plan.creatorId === viewer.id || isDemoAccount(viewer))) return false;
   return isDemoAccount(store.findUserById(plan.creatorId));
 }

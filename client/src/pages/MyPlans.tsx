@@ -8,6 +8,7 @@ import { EmptyCard, Label, ScreenTitle } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { formatPlanWhenWhereLine, planHeadline } from "../lib/format";
 import { hrefForBack } from "../lib/navState";
+import { withoutMarkedDemoPlans } from "../lib/demoPlans";
 import { cachedFeedPlans, rememberFeedPlans } from "../lib/feedPrefetch";
 import { isIdeaPlan, planBelongsInPast } from "../lib/planTime";
 import type { NavFromState } from "../lib/navState";
@@ -24,7 +25,9 @@ export function MyPlansPage() {
   const [plans, setPlans] = useState<PlanDTO[] | null>(() => cachedFeedPlans());
 
   async function load() {
-    const feed = await api<PlanDTO[]>("/api/plans").catch(() => cachedFeedPlans() ?? ([] as PlanDTO[]));
+    const feed = withoutMarkedDemoPlans(
+      await api<PlanDTO[]>("/api/plans").catch(() => cachedFeedPlans() ?? ([] as PlanDTO[])),
+    );
     rememberFeedPlans(feed);
     setPlans(feed);
   }

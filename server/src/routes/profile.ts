@@ -72,7 +72,8 @@ profileRouter.get("/:userId", requireAuth, async (req, res) => {
 
   const isSelf = viewerId === targetId;
   const viewer = await findUserById(viewerId);
-  const showPlan = (plan: (typeof allPlans)[number]) => !demoPlanHiddenFrom(plan, viewer);
+  const showPlan = (plan: (typeof allPlans)[number]) =>
+    !demoPlanHiddenFrom(plan, viewer, { keepForHost: isSelf && plan.creatorId === targetId });
   // Plans joined as a non-creator (rough "joined" count for the stat strip).
   const joinedCount = store
     .listParticipationsForUser(targetId)

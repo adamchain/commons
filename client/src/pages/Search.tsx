@@ -7,6 +7,7 @@ import { CommunityCover } from "../components/CommunityCover";
 import { CommunityStatusPill } from "../components/CommunityStatusPill";
 import { PlanCard } from "../components/PlanCard";
 import { Label, ScreenTitle } from "../components/ui";
+import { withoutMarkedDemoPlans } from "../lib/demoPlans";
 import { communityCategoryLine, type CommunityCardDTO, type PersonSearchResultDTO, type SearchResultsDTO } from "../types/shared";
 
 const DEBOUNCE_MS = 300;
@@ -37,7 +38,7 @@ export function SearchPage() {
     setLoading(true);
     debounceRef.current = setTimeout(() => {
       void api<SearchResultsDTO>(`/api/search?q=${encodeURIComponent(q)}`)
-        .then(setResults)
+        .then((r) => setResults({ ...r, plans: withoutMarkedDemoPlans(r.plans) }))
         .catch(() => setResults({ plans: [], people: [], communities: [] }))
         .finally(() => setLoading(false));
     }, DEBOUNCE_MS);
@@ -50,7 +51,7 @@ export function SearchPage() {
     const q = query.trim();
     if (!q) return;
     void api<SearchResultsDTO>(`/api/search?q=${encodeURIComponent(q)}`)
-      .then(setResults)
+      .then((r) => setResults({ ...r, plans: withoutMarkedDemoPlans(r.plans) }))
       .catch(() => setResults({ plans: [], people: [], communities: [] }));
   };
 

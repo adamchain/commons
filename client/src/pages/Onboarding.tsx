@@ -5,6 +5,7 @@ import { ArrowLeft, Check, Coffee, Flame, MapPin, Star, Wine, type LucideIcon } 
 import { api, parseApiError } from "../api/http";
 import { formatPhoneInput, isValidPhoneInput } from "../lib/format";
 import { downloadDestination } from "../lib/appStore";
+import { withoutMarkedDemoPlans } from "../lib/demoPlans";
 import { setAuthToken } from "../api/authToken";
 import { Avatar } from "../components/Avatar";
 import { AvatarCropModal } from "../components/AvatarCropModal";
@@ -581,7 +582,8 @@ function WelcomeStep({
   useEffect(() => {
     void api<PlanDTO[]>("/api/plans")
       .then((plans) => {
-        if (plans.length > 0) setStat(`${plans.length} plan${plans.length === 1 ? "" : "s"} near you`);
+        const live = withoutMarkedDemoPlans(plans);
+        if (live.length > 0) setStat(`${live.length} plan${live.length === 1 ? "" : "s"} near you`);
       })
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps

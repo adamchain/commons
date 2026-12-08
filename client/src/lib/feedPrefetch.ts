@@ -1,4 +1,5 @@
 import { api } from "../api/http";
+import { withoutMarkedDemoPlans } from "./demoPlans";
 import type { PlanDTO } from "../types/shared";
 
 // Started beside /api/auth/me so the home feed can paint without waiting on a
@@ -12,15 +13,16 @@ export function cachedFeedPlans(): PlanDTO[] | null {
 }
 
 export function rememberFeedPlans(rows: PlanDTO[]): void {
-  cached = rows;
+  cached = withoutMarkedDemoPlans(rows);
 }
 
 export function prefetchFeedPlans(): void {
   if (slot) return;
   slot = api<PlanDTO[]>("/api/plans")
     .then((rows) => {
-      cached = rows;
-      return rows;
+      const live = withoutMarkedDemoPlans(rows);
+      cached = live;
+      return live;
     })
     .finally(() => {
       slot = null;

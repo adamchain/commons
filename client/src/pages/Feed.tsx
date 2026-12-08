@@ -11,6 +11,7 @@ import { WeekStrip } from "../components/WeekStrip";
 import { EmptyCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { FLEXIBLE_DATE_PLACEHOLDER, isIdeaPlan, planBelongsInPast } from "../lib/planTime";
+import { withoutMarkedDemoPlans } from "../lib/demoPlans";
 import { cachedFeedPlans, peekFeedPlans, rememberFeedPlans } from "../lib/feedPrefetch";
 import { consumeFeedScroll } from "../lib/navState";
 import { FEED_FILTERS_KEY, FEED_FILTERS_RESET_EVENT } from "../lib/feedFilters";
@@ -157,7 +158,7 @@ export function FeedPage() {
       setPullVisual(pullRef.current.distance || 36, true);
     }
     try {
-      const rows = await api<PlanDTO[]>("/api/plans");
+      const rows = withoutMarkedDemoPlans(await api<PlanDTO[]>("/api/plans"));
       rememberFeedPlans(rows);
       setPlans(rows);
       setFeedReady(true);
