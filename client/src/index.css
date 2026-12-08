@@ -7624,6 +7624,68 @@ a.action-btn--stack {
   width: 90px;
 }
 
+/* Plan time — hour / minute / AM-PM. Not the Android system clock. */
+.time-picker-trigger {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+}
+.time-picker-trigger--inline {
+  width: auto;
+  text-align: right;
+  padding: 6px 4px 6px 10px;
+}
+.time-picker-trigger--inline .plan-meta-value {
+  font-size: var(--text-body);
+}
+.time-picker-preview {
+  margin: 0 0 4px;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text);
+}
+.time-picker-label {
+  margin: 14px 0 8px;
+  font-size: var(--text-body-small);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.time-picker-grid {
+  display: grid;
+  gap: 8px;
+}
+.time-picker-grid--hours {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.time-picker-grid--minutes {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.time-picker-chip {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+  font-size: var(--text-body);
+}
+.time-picker-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.time-picker-ampm {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.time-picker-done {
+  margin-top: 16px;
+}
+
 .coordination-banner {
   background: #FFFFFF;
   border-radius: var(--r-control);
