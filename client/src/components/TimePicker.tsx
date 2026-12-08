@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { BottomSheet } from "./ui/BottomSheet";
 import { formatPlanTime } from "../lib/format";
+import { deviceOs } from "../lib/platform";
 
 /**
- * Plan time picker. Replaces <input type="time">, which on Android opens the
- * system clock. That clock is an hour face first, and minute changes (6:30 →
- * 6:45) often never stick — especially on a field that's visually hidden.
- * Hours, five-minute marks, and AM/PM are the same on every phone.
+ * Plan time. iPhone keeps the system wheel — that one works.
+ * Android's clock is an hour face, and a minute change (6:30 → 6:45) often
+ * never sticks, so Android gets hour / minute / AM-PM buttons instead.
  */
 
 const MINUTE_STEP = 5;
@@ -35,14 +35,7 @@ function minuteChoices(current: number): number[] {
   return marks;
 }
 
-export function TimePicker({
-  id,
-  value,
-  onChange,
-  invalid = false,
-  variant = "meta",
-  placeholder = "Pick a time",
-}: {
+type TimePickerProps = {
   id?: string;
   value: string;
   onChange: (time: string) => void;
@@ -50,7 +43,63 @@ export function TimePicker({
   /** "meta" matches the plan row. "inline" matches the right-aligned edit field. */
   variant?: "meta" | "inline";
   placeholder?: string;
-}) {
+  /** Native picker only. Blocks times earlier than this "HH:MM" (today's plans). */
+  min?: string;
+};
+
+export function TimePicker(props: TimePickerProps) {
+  if (deviceOs() === "android") return <AndroidTimePicker {...props} />;
+  return <NativeTimeInput {...props} />;
+}
+
+function NativeTimeInput({
+  id,
+  value,
+  onChange,
+  invalid = false,
+  variant = "meta",
+  placeholder = "Pick a time",
+  min,
+}: TimePickerProps) {
+  if (variant === "inline") {
+    return (
+      <input
+        id={id}
+        type="time"
+        className="luma-input"
+        value={value}
+        min={min}
+        aria-invalid={invalid || undefined}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    );
+  }
+  return (
+    <span className="plan-meta-value-hit">
+      <span className={`plan-meta-value ${value ? "" : "is-placeholder"}`}>
+        {value ? formatPlanTime(value, false) : placeholder}
+      </span>
+      <input
+        id={id}
+        className="plan-meta-native-input"
+        type="time"
+        value={value}
+        min={min}
+        aria-invalid={invalid || undefined}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </span>
+  );
+}
+
+function AndroidTimePicker({
+  id,
+  value,
+  onChange,
+  invalid = false,
+  variant = "meta",
+  placeholder = "Pick a time",
+}: TimePickerProps) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => parseTime(value || "19:00"));
 

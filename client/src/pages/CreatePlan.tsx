@@ -1350,6 +1350,7 @@ export function CreatePlanPage() {
                     id="time"
                     value={form.time}
                     invalid={Boolean(timeError)}
+                    min={!form.isFlexibleDate && form.date === today() ? nowTime() : undefined}
                     onChange={(time) => setForm((f) => ({ ...f, time }))}
                   />
                 )}
