@@ -1,4 +1,5 @@
 import { calendarDayInPlanZone, planEndTimestamp, planHasEnded, planStartTimestamp } from "./planTime.js";
+import { demoPlanHiddenFrom } from "./feedScope.js";
 import { store, type PlanRecord } from "../store.js";
 import { emit } from "./notify.js";
 import { evictInterestedFromClosedPlans } from "./planFull.js";
@@ -23,7 +24,12 @@ export async function runWeekendNudgeIfWeekendEve(): Promise<void> {
     .filter((p) => {
       const ds = new Date(p.date);
       ds.setHours(0, 0, 0, 0);
-      return ds.getTime() >= today.getTime() && ds.getTime() <= horizon.getTime() && !planHasEnded(p);
+      return (
+        ds.getTime() >= today.getTime() &&
+        ds.getTime() <= horizon.getTime() &&
+        !planHasEnded(p) &&
+        !demoPlanHiddenFrom(p, null)
+      );
     })
     .slice(0, 4);
 

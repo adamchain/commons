@@ -6,6 +6,7 @@ import { findUserById, findUsersByIds } from "../userRepo.js";
 import { rankPlansForUser } from "../lib/recommend.js";
 import {
   combinedNeighborhoodScope,
+  demoPlanHiddenFrom,
   planVisibleToViewer,
   userHoods,
 } from "../lib/feedScope.js";
@@ -284,7 +285,7 @@ plansRouter.get("/preview", async (_req, res) => {
   today.setHours(0, 0, 0, 0);
   const upcoming = store
     .listPlans()
-    .filter((p) => new Date(p.date).getTime() >= today.getTime())
+    .filter((p) => new Date(p.date).getTime() >= today.getTime() && !demoPlanHiddenFrom(p, null))
     .slice(0, 6);
   const summaries = await Promise.all(upcoming.map((p) => planSummary(p, null)));
   res.json(summaries);
@@ -296,7 +297,7 @@ plansRouter.get("/preview", async (_req, res) => {
 // event essentials and live counts, matching the social share card.
 plansRouter.get("/:id/public", (req, res) => {
   const plan = store.findPlanById(req.params.id);
-  if (!plan) {
+  if (!plan || demoPlanHiddenFrom(plan, null)) {
     res.status(404).json({ error: "Not found" });
     return;
   }
@@ -1389,7 +1390,7 @@ plansRouter.get("/:id", requireAuth, async (req, res) => {
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
-  if (plan.creatorId !== me.id && store.isBlockedEitherWay(me.id, plan.creatorId)) {
+  if (demoPlanHiddenFrom(plan, me) || (plan.creatorId !== me.id && store.isBlockedEitherWay(me.id, plan.creatorId))) {
     res.status(404).json({ error: "Plan not found" });
     return;
   }

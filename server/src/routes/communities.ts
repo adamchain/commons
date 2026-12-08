@@ -25,6 +25,7 @@ import {
 import { textBlockedReason } from "../lib/contentFilter.js";
 import { buildCommunityAnalytics } from "../lib/communityDashboard.js";
 import { communityFeedSignals, type CommunityFeedSignal } from "../lib/communityFeed.js";
+import { demoPlanHiddenFrom } from "../lib/feedScope.js";
 import {
   communityCategoriesOf,
   parseCommunityCategories,
@@ -1500,9 +1501,10 @@ communitiesRouter.get("/:id/events", requireAuth, async (req, res) => {
     res.status(403).json({ error: "Join the community to see its events" });
     return;
   }
+  const viewer = store.findUserById(viewerId);
   const plans = store
     .listPlans()
-    .filter((p) => p.communityId === community.id && !p.cancelledAt)
+    .filter((p) => p.communityId === community.id && !p.cancelledAt && !demoPlanHiddenFrom(p, viewer))
     .filter((p) => {
       if (p.communityVisibility === "community_only") return isMember || isOrganizer;
       return true;

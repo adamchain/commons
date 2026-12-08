@@ -5,6 +5,7 @@ import { store, type UserRecord } from "../store.js";
 import { findUserById, findUsersByIds } from "../userRepo.js";
 import { INTEREST_LABELS, COMMUNITY_CATEGORY_LABELS, type InterestTag, type CommunityCategory } from "../types/shared.js";
 import { planSummary, planVisibleToViewer, userToPublic } from "./plans.js";
+import { isDemoAccount } from "../lib/feedScope.js";
 import { planDetailAccess } from "../lib/planVisibility.js";
 import { communityCategoriesOf } from "../types/shared.js";
 import type { PersonSearchResultDTO, SearchResultsDTO, CommunityCardDTO, PublicUser } from "../types/shared.js";
@@ -118,6 +119,7 @@ searchRouter.get("/", requireAuth, async (req, res) => {
   const myPlanIds = planIdsForUser(userId);
   const peopleCandidates = store.listUsers().filter((u) => {
     if (u.id === userId) return false;
+    if (!isDemoAccount(me) && isDemoAccount(u)) return false;
     if (!u.onboardingComplete) return false;
     if (u.discoverableBySearch === false) return false;
     if (store.isBlockedEitherWay(userId, u.id)) return false;

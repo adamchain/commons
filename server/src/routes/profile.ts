@@ -5,6 +5,7 @@ import { findUserById } from "../userRepo.js";
 import { communityCardsForUser } from "./communities.js";
 import { calendarDayInPlanZone, planHasEnded } from "../lib/planTime.js";
 import { planSummary, userToPublic } from "./plans.js";
+import { demoPlanHiddenFrom } from "../lib/feedScope.js";
 import { toImageUrl } from "../lib/imageCache.js";
 
 export const profileRouter = Router();
@@ -69,17 +70,17 @@ profileRouter.get("/:userId", requireAuth, async (req, res) => {
   // "Message in current plan" CTA appears only when viewer + target share a current plan as participants.
   const sharedPlanId = findSharedActivePlan(targetId, viewerId, todayIso);
 
+  const isSelf = viewerId === targetId;
+  const viewer = await findUserById(viewerId);
+  const showPlan = (plan: (typeof allPlans)[number]) => !demoPlanHiddenFrom(plan, viewer);
   // Plans joined as a non-creator (rough "joined" count for the stat strip).
   const joinedCount = store
     .listParticipationsForUser(targetId)
     .filter((p) => p.state === "going")
     .filter((p) => {
       const plan = store.findPlanById(p.planId);
-      return plan && plan.creatorId !== targetId;
+      return Boolean(plan && plan.creatorId !== targetId && showPlan(plan));
     }).length;
-
-  const isSelf = viewerId === targetId;
-  const viewer = await findUserById(viewerId);
   const viewerNetwork = new Set(viewer?.networkIds ?? []);
   const targetNetwork = new Set(target.networkIds ?? []);
   const inMyNetwork = viewerNetwork.has(targetId);
@@ -115,14 +116,14 @@ profileRouter.get("/:userId", requireAuth, async (req, res) => {
     neighborhood: neighborhood ? { id: neighborhood.id, name: neighborhood.name, metro: neighborhood.metro } : null,
     locationLabel: target.locationLabel ?? null,
     stats: {
-      hosted: allPlans.length,
+      hosted: allPlans.filter(showPlan).length,
       joined: joinedCount,
     },
     upcoming: plansOpen
-      ? await Promise.all(upcoming.map((p) => planSummary(p, viewerId)))
-      : await Promise.all(sharedUpcoming.map((p) => planSummary(p, viewerId))),
+      ? await Promise.all(upcoming.filter(showPlan).map((p) => planSummary(p, viewerId)))
+      : await Promise.all(sharedUpcoming.filter(showPlan).map((p) => planSummary(p, viewerId))),
     past: plansOpen
-      ? past.slice(0, 200).map((p, i) => ({
+      ? past.filter(showPlan).slice(0, 200).map((p, i) => ({
             id: p.id,
             title: p.title,
             date: p.date,

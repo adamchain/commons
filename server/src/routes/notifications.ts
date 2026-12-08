@@ -2,6 +2,7 @@ import { Router } from "express";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { emit } from "../lib/notify.js";
 import { store } from "../store.js";
+import { demoPlanHiddenFrom, isDemoAccount } from "../lib/feedScope.js";
 import { findUserById, findUsersByIds } from "../userRepo.js";
 import type { NotificationDTO } from "../types/shared.js";
 import type { NotificationRecord, UserRecord } from "../store.js";
@@ -29,7 +30,16 @@ notificationsRouter.get("/", requireAuth, async (req, res) => {
   const viewer = await findUserById(userId);
   const rows = store
     .listNotificationsForUser(userId, 50)
-    .filter((n) => n.kind !== "communityReview");
+    .filter((n) => n.kind !== "communityReview")
+    .filter((n) => {
+      if (!viewer || isDemoAccount(viewer)) return true;
+      const ids = [n.planId, ...(n.planIds ?? [])].filter((id): id is string => Boolean(id));
+      if (ids.length === 0) return true;
+      return ids.some((id) => {
+        const plan = store.findPlanById(id);
+        return !plan || !demoPlanHiddenFrom(plan, viewer);
+      });
+    });
   const users = await findUsersByIds(rows.map((n) => n.profileUserId).filter((id): id is string => Boolean(id)));
   const dtos: NotificationDTO[] = rows.map((n) => {
     const actor = n.profileUserId ? users.get(n.profileUserId) : undefined;

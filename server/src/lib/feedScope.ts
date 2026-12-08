@@ -27,7 +27,27 @@ export function combinedNeighborhoodScope(me: UserRecord): string[] | null {
   return set.size > 0 ? [...set] : null;
 }
 
+/** Seeded fake accounts, including the +1 555 demo block. */
+export function isDemoAccount(
+  user: { accountSource?: string; phoneNumber?: string } | null | undefined,
+): boolean {
+  if (!user) return false;
+  if (user.accountSource === "seed") return true;
+  return (user.phoneNumber ?? "").startsWith("+1555555");
+}
+
+/**
+ * Demo plans stay available to the account that posted them and to other demo
+ * accounts (App Review). Everyone else — the live feed — does not see them.
+ */
+export function demoPlanHiddenFrom(plan: PlanRecord, viewer: UserRecord | null | undefined): boolean {
+  if (viewer && (isDemoAccount(viewer) || plan.creatorId === viewer.id)) return false;
+  if (/\(demo\)/i.test(plan.title ?? "")) return true;
+  return isDemoAccount(store.findUserById(plan.creatorId));
+}
+
 export function planVisibleToViewer(plan: PlanRecord, me: UserRecord): boolean {
+  if (demoPlanHiddenFrom(plan, me)) return false;
   if (plan.creatorId !== me.id && store.isBlockedEitherWay(me.id, plan.creatorId)) {
     return false;
   }
