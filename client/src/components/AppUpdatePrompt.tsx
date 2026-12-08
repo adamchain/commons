@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { App as CapApp } from "@capacitor/app";
 import { api } from "../api/http";
 import { useAuth } from "../context/AuthContext";
-import { APP_STORE_URL } from "../lib/appStore";
+import { storeUrlForDevice } from "../lib/appStore";
 import { isNative } from "../lib/platform";
 
 const DISMISS_KEY = "commons_update_dismissed";
@@ -81,7 +81,7 @@ export function AppUpdatePrompt() {
           Boolean(release.minVersion) && compareVersions(info.version, release.minVersion ?? "") < 0;
         if (!must && sessionStorage.getItem(DISMISS_KEY) === release.version) return;
         setLatest(release.version);
-        setStoreUrl(release.storeUrl || APP_STORE_URL || null);
+        setStoreUrl(storeUrlForDevice(release.storeUrl));
         setRequired(must);
         setOpen(true);
       } catch {
@@ -128,7 +128,7 @@ export function AppUpdatePrompt() {
             Update
           </a>
         ) : (
-          <p className="app-update-copy">Open the App Store and update Commons.</p>
+          <p className="app-update-copy">Open the store and update Commons.</p>
         )}
         {!required && (
           <button type="button" className="btn-link app-update-later" onClick={dismiss}>

@@ -6,6 +6,7 @@ import { Avatar } from "../components/Avatar";
 import { PageLoading } from "../components/LoadingScreen";
 import { AvatarCropModal } from "../components/AvatarCropModal";
 import { NumberPicker } from "../components/NumberPicker";
+import { TimePicker } from "../components/TimePicker";
 import { ScreenTitle } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { fileToResizedDataUrl } from "../lib/imageResize";
@@ -592,12 +593,11 @@ function EditForm({
                     <span className="luma-label">Time</span>
                     <div className="luma-value">
                       {!proposeFlexTime ? (
-                        <input
+                        <TimePicker
                           id="propose-time"
-                          type="time"
-                          className="luma-input"
+                          variant="inline"
                           value={proposeTime}
-                          onChange={(e) => setProposeTime(e.target.value)}
+                          onChange={setProposeTime}
                         />
                       ) : (
                         <span className="luma-flex-text">Flexible time</span>

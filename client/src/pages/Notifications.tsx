@@ -28,7 +28,7 @@ import {
   Download,
 } from "lucide-react";
 import { api } from "../api/http";
-import { APP_STORE_URL } from "../lib/appStore";
+import { storeUrlForDevice } from "../lib/appStore";
 import { Avatar } from "../components/Avatar";
 import { EmptyCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -271,7 +271,7 @@ function NotifRow({
   onDismiss: () => void;
 }) {
   const href = item.kind === "appUpdate" ? null : hrefFor(item);
-  const storeHref = item.kind === "appUpdate" ? APP_STORE_URL : null;
+  const storeHref = item.kind === "appUpdate" ? storeUrlForDevice() : null;
   const isGrabs = item.kind === "planUpForGrabs";
   const isNetworkAdd =
     item.kind === "networkRequest" &&

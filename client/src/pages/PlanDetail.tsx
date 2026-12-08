@@ -20,6 +20,7 @@ import { isIdeaPlan, isPlanAtCapacity, planHasEnded, planRequiresHostApproval } 
 import { useCardImages, pickCoverImage } from "../lib/cardImages";
 import { formatPlanDate, formatPlanTime, formatPlanWhenLine, formatVenueAddressLine, formatVenueName, presentPlanCopy, firstHttpUrlInText, normalizeHttpUrl } from "../lib/format";
 import { appPathFromHref } from "../lib/appLinks";
+import { deviceOs } from "../lib/platform";
 import { hrefForBack, popOrNavigate, type NavFromState } from "../lib/navState";
 import { cachedPlan, peekPlan, prefetchPlan, rememberPlan } from "../lib/planPrefetch";
 import { INTEREST_LABELS, type ConversationDTO, type MessageDTO, type ParticipationState, type PlanDetailAccess, type PlanDTO, type PublicUser } from "../types/shared";
@@ -303,9 +304,13 @@ export function PlanDetailPage() {
   );
   const mapsName = encodeURIComponent(plan.location.name);
   const mapsHref =
-    plan.location.lat !== undefined && plan.location.lng !== undefined
-      ? `https://maps.apple.com/?ll=${plan.location.lat},${plan.location.lng}&q=${mapsName}`
-      : `https://maps.apple.com/?q=${mapsQuery}`;
+    deviceOs() === "android"
+      ? plan.location.lat !== undefined && plan.location.lng !== undefined
+        ? `https://www.google.com/maps/search/?api=1&query=${plan.location.lat},${plan.location.lng}`
+        : `https://www.google.com/maps/search/?api=1&query=${mapsQuery}`
+      : plan.location.lat !== undefined && plan.location.lng !== undefined
+        ? `https://maps.apple.com/?ll=${plan.location.lat},${plan.location.lng}&q=${mapsName}`
+        : `https://maps.apple.com/?q=${mapsQuery}`;
   const interestTags = plan.tags.filter((t) => INTEREST_LABELS[t]);
   const goingCount = plan.participants.going.length;
   const interestedCount = plan.participants.interested.length;

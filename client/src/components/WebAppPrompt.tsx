@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import appStoreBadge from "../assets/app-store-badge.png";
 import wordmark from "../assets/wordmark.png";
-import { APP_STORE_URL } from "../lib/appStore";
-import { isNative } from "../lib/platform";
+import { downloadDestination } from "../lib/appStore";
+import { deviceOs, isNative } from "../lib/platform";
 import { trackAppStoreClick } from "../lib/pixels";
 
 const STORAGE_KEY = "commons.webAppPrompt.auth";
@@ -29,6 +29,9 @@ export function WebAppPrompt() {
 
   if (!open) return null;
 
+  const store = downloadDestination();
+  const android = deviceOs() === "android";
+
   function continueInBrowser() {
     sessionStorage.setItem(STORAGE_KEY, "1");
     setOpen(false);
@@ -45,20 +48,31 @@ export function WebAppPrompt() {
         <img className="web-app-prompt-mark" src={wordmark} alt="Commons" />
         <div className="web-app-prompt-body">
           <h2 id="web-app-prompt-title" className="web-app-prompt-title">
-            Get the iPhone app
+            {android ? "Get the Android app" : "Get the iPhone app"}
           </h2>
           <p className="web-app-prompt-copy">
             Plans, messages, and communities are built for the app.
           </p>
-          <a
-            className="web-app-prompt-store"
-            href={APP_STORE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => trackAppStoreClick()}
-          >
-            <img src={appStoreBadge} alt="Download on the App Store" />
-          </a>
+          {android ? (
+            <a
+              className="btn-primary btn-block"
+              href={store.href}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {store.label}
+            </a>
+          ) : (
+            <a
+              className="web-app-prompt-store"
+              href={store.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => trackAppStoreClick()}
+            >
+              <img src={appStoreBadge} alt="Download on the App Store" />
+            </a>
+          )}
         </div>
         <button type="button" className="web-app-prompt-continue" onClick={continueInBrowser}>
           Continue in browser

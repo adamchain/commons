@@ -4,7 +4,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { ArrowLeft, Check, Coffee, Flame, MapPin, Star, Wine, type LucideIcon } from "lucide-react";
 import { api, parseApiError } from "../api/http";
 import { formatPhoneInput, isValidPhoneInput } from "../lib/format";
-import { APP_STORE_URL } from "../lib/appStore";
+import { downloadDestination } from "../lib/appStore";
 import { setAuthToken } from "../api/authToken";
 import { Avatar } from "../components/Avatar";
 import { AvatarCropModal } from "../components/AvatarCropModal";
@@ -576,6 +576,7 @@ function WelcomeStep({
   const [stat, setStat] = useState<string | null>(null);
   const goingToEvent = redirectTo.startsWith("/plans/");
   const nearYou = Boolean(user.location);
+  const store = downloadDestination();
 
   useEffect(() => {
     void api<PlanDTO[]>("/api/plans")
@@ -610,13 +611,15 @@ function WelcomeStep({
           </button>
         ) : (
           <div className="download-app">
-            {APP_STORE_URL ? (
-              <a className="btn-primary btn-block" href={APP_STORE_URL} target="_blank" rel="noopener noreferrer" onClick={() => trackAppStoreClick()}>
-                Download for iPhone
-              </a>
-            ) : (
-              <div className="download-app-soon">iPhone app coming soon — we'll text you the link.</div>
-            )}
+            <a
+              className="btn-primary btn-block"
+              href={store.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => trackAppStoreClick()}
+            >
+              {store.label}
+            </a>
             <button className="btn-link btn-block" type="button" onClick={onContinue}>
               {goingToEvent ? "Continue to the event on web →" : "Continue on the web →"}
             </button>

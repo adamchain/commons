@@ -29,6 +29,7 @@ import type { NavFromState } from "../lib/navState";
 import { fileToResizedDataUrl } from "../lib/imageResize";
 import { pickPhotoNative } from "../lib/photoPicker";
 import { isNative } from "../lib/platform";
+import { TimePicker } from "../components/TimePicker";
 import {
   clearCreateDraft,
   loadCreateDraft,
@@ -52,9 +53,10 @@ const today = (): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
-/** Default plan time = now + 1 hour (rounded to the minute). */
+/** Default plan time = now + 1 hour, on a 5-minute mark so the picker has no stray minute. */
 const defaultPlanTime = (): string => {
   const d = new Date(Date.now() + 60 * 60 * 1000);
+  d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
@@ -398,7 +400,6 @@ export function CreatePlanPage() {
   const locationCardRef = useRef<HTMLDivElement>(null);
   const dateCardRef = useRef<HTMLLabelElement>(null);
   const dateInputRef = useRef<HTMLInputElement>(null);
-  const timeInputRef = useRef<HTMLInputElement>(null);
   const capacityRowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1374,17 +1375,15 @@ export function CreatePlanPage() {
                     : formatPlanTime(form.time, false)}
                 </strong>
               </span>
-              <input
-                ref={timeInputRef}
+              <TimePicker
                 id="time"
-                className="plan-meta-native-input"
-                type="time"
+                variant="overlay"
                 min={!form.isFlexibleDate && form.date === today() ? nowTime() : undefined}
                 value={form.time}
-                aria-invalid={Boolean(timeError)}
-                onChange={(e) => {
-                  if (!e.target.value) return;
-                  setForm((f) => ({ ...f, time: e.target.value, isFlexibleTime: false }));
+                invalid={Boolean(timeError)}
+                onChange={(time) => {
+                  if (!time) return;
+                  setForm((f) => ({ ...f, time, isFlexibleTime: false }));
                 }}
               />
             </label>
@@ -2044,7 +2043,6 @@ function IdeaForm({
   const [placeholderIdx] = useState(() => Math.floor(Math.random() * IDEA_PLACEHOLDERS.length));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const ideaDateRef = useRef<HTMLInputElement>(null);
-  const ideaTimeRef = useRef<HTMLInputElement>(null);
   const dateMode: "specific" | "week" | "anytime" = form.isThisWeek
     ? "week"
     : form.isFlexibleDate
@@ -2288,14 +2286,12 @@ function IdeaForm({
                           : formatPlanTime(form.time, false)}
                       </strong>
                     </span>
-                    <input
-                      ref={ideaTimeRef}
-                      className="plan-meta-native-input"
-                      type="time"
+                    <TimePicker
+                      variant="overlay"
                       value={form.time}
-                      onChange={(e) => {
-                        if (!e.target.value) return;
-                        setForm((f) => ({ ...f, time: e.target.value, isFlexibleTime: false }));
+                      onChange={(time) => {
+                        if (!time) return;
+                        setForm((f) => ({ ...f, time, isFlexibleTime: false }));
                       }}
                     />
                   </label>

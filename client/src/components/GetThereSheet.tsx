@@ -1,4 +1,5 @@
 import type { PlanDTO } from "../types/shared";
+import { deviceOs } from "../lib/platform";
 import { BottomSheet } from "./ui/BottomSheet";
 
 // Deep links to the major maps + rideshare apps. PRD §17.
@@ -15,7 +16,20 @@ export function GetThereSheet({ plan, onClose }: { plan: PlanDTO; onClose: () =>
   const lng = plan.location.lng;
   const hasCoords = lat !== undefined && lng !== undefined;
 
+  const googleMaps = hasCoords
+    ? `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`
+    : `https://www.google.com/maps/dir/?api=1&destination=${dest}`;
+  const appleMaps = hasCoords
+    ? `https://maps.apple.com/?daddr=${lat},${lng}&q=${named}`
+    : `https://maps.apple.com/?q=${dest}`;
+  // Apple Maps on Android opens apple.com / the App Store. Keep it on iPhone only.
   const links: Array<{ label: string; href: string }> = [
+    ...(deviceOs() === "android"
+      ? [{ label: "🌎 Google Maps", href: googleMaps }]
+      : [
+          { label: "🗺 Apple Maps", href: appleMaps },
+          { label: "🌎 Google Maps", href: googleMaps },
+        ]),
     {
       label: "🚗 Uber",
       href: hasCoords
@@ -27,12 +41,6 @@ export function GetThereSheet({ plan, onClose }: { plan: PlanDTO; onClose: () =>
       href: hasCoords
         ? `https://lyft.com/ride?id=lyft&destination[latitude]=${lat}&destination[longitude]=${lng}`
         : `https://lyft.com/ride?id=lyft`,
-    },
-    {
-      label: "🗺 Apple Maps",
-      href: hasCoords
-        ? `https://maps.apple.com/?daddr=${lat},${lng}&q=${named}`
-        : `https://maps.apple.com/?q=${dest}`,
     },
   ];
 

@@ -11,6 +11,18 @@ export function clientPlatform(): "ios" | "android" | "web" {
   return "web";
 }
 
+/** Phone OS, including a mobile browser. Capacitor reports "web" there, so the UA is the fallback. */
+export function deviceOs(): "ios" | "android" | "other" {
+  const cap = Capacitor.getPlatform();
+  if (cap === "android") return "android";
+  if (cap === "ios") return "ios";
+  if (typeof navigator === "undefined") return "other";
+  const ua = navigator.userAgent || "";
+  if (/Android/i.test(ua)) return "android";
+  if (/iPhone|iPad|iPod/i.test(ua)) return "ios";
+  return "other";
+}
+
 const PUBLIC_SITE = "https://www.oncommons.co";
 
 /** A real public site, not the API host and not the app's localhost webview. */
