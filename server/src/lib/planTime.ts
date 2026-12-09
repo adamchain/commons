@@ -82,7 +82,7 @@ export function zonedTimestamp(day: string, hms: string): number {
   return guess;
 }
 
-/** YYYY-MM-DD in the plan zone. `toISOString()` flips the day after 8pm ET. */
+/** YYYY-MM-DD in the plan zone. `toISOString()` flips the day at midnight UTC, which is evening in New York. */
 export function calendarDayInPlanZone(now = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: PLAN_TIME_ZONE,
@@ -90,6 +90,42 @@ export function calendarDayInPlanZone(now = new Date()): string {
     month: "2-digit",
     day: "2-digit",
   }).format(now);
+}
+
+/** Calendar day of an instant in America/New_York. A date-only string is already a calendar day. */
+export function calendarDayFromIso(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return null;
+  return calendarDayInPlanZone(new Date(t));
+}
+
+const WEEKDAY_INDEX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+/** Weekday (0 = Sunday) and hour (0–23) in America/New_York. */
+export function weekdayHourInPlanZone(iso: string): { weekday: number; hour: number } | null {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return null;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: PLAN_TIME_ZONE,
+    weekday: "short",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(t));
+  const weekday = WEEKDAY_INDEX[parts.find((p) => p.type === "weekday")?.value ?? ""];
+  let hour = Number(parts.find((p) => p.type === "hour")?.value);
+  if (hour === 24) hour = 0;
+  if (weekday === undefined || !Number.isInteger(hour) || hour < 0 || hour > 23) return null;
+  return { weekday, hour };
 }
 
 /** Approximate end instant for “past”, reminders, and sorting. */

@@ -6,7 +6,7 @@
 import twilio from "twilio";
 import { isMongoConnected } from "./db.js";
 import { planPoint } from "./geo.js";
-import { planEndTimestamp, planHasEnded, planStartTimestamp } from "./planTime.js";
+import { planEndTimestamp, planHasEnded, planStartTimestamp, weekdayHourInPlanZone } from "./planTime.js";
 import { LogModel } from "../models/index.js";
 import { store, type AdminDashboardView, type PlanRecord, type UserRecord } from "../store.js";
 import { AGE_RANGE_LABELS, type AgeRange } from "../types/shared.js";
@@ -1602,9 +1602,9 @@ export function buildGodView(requested?: Partial<AdminDashboardView> | null) {
     if (!iso) return;
     const day = dayKeyFromIso(iso);
     if (!day || day < scope.from || day > scope.to) return;
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return;
-    matrix[d.getUTCDay()]![d.getUTCHours()]! += 1;
+    const slot = weekdayHourInPlanZone(iso);
+    if (!slot) return;
+    matrix[slot.weekday]![slot.hour]! += 1;
   };
   for (const user of users) {
     if (!scope.includeSeed && user.accountSource === "seed") continue;
@@ -1663,7 +1663,7 @@ export function buildGodView(requested?: Partial<AdminDashboardView> | null) {
     heatmap: {
       matrix,
       max: Math.max(1, ...matrix.flat()),
-      label: `UTC · ${prettyRange(scope.from, scope.to)}. Activity before Oct 1 is left out.`,
+      label: `New York time · ${prettyRange(scope.from, scope.to)}. Activity before Oct 1 is left out.`,
     },
   };
 }

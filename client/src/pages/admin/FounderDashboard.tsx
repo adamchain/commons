@@ -11,6 +11,7 @@ import {
   Users,
 } from "lucide-react";
 import { api } from "../../api/http";
+import { planZoneDay, planZoneToday } from "../../lib/planTime";
 import {
   AdminUserDetailModal,
   CardImagesManager,
@@ -430,14 +431,23 @@ export function AdminPage() {
   }, [load]);
 
   function applyFilters(next: DashFilters) {
-    const floor = data?.view.dataStart;
-    const today = data?.view.today;
+    const floor = data?.view.dataStart ?? "";
+    const today = planZoneToday();
+    const prev = filtersRef.current;
     let from = next.from;
     let to = next.to;
     if (floor && from < floor) from = floor;
-    if (today && to > today) to = today;
     if (floor && to < floor) to = floor;
-    if (from > to) from = to;
+    if (today && from > today) from = today;
+    if (today && to > today) to = today;
+    // Either end can move past the other. A one-day range (12/8–12/8) has to
+    // follow the field you just changed, or the other end blocks 12/9.
+    if (from > to) {
+      const fromMoved = !prev || next.from !== prev.from;
+      const toMoved = !prev || next.to !== prev.to;
+      if (fromMoved && !toMoved) to = from;
+      else from = to;
+    }
     const fixed = { ...next, from, to };
     filtersRef.current = fixed;
     setFilters(fixed);
@@ -669,32 +679,20 @@ function FilterBar({
           </button>
         ))}
       </div>
-      <label>
-        From
-        <input
-          type="date"
-          min={view.dataStart}
-          max={filters.to || view.today}
-          value={filters.from}
-          onChange={(e) => {
-            if (!e.target.value) return;
-            onChange({ ...filters, from: e.target.value, preset: "custom" });
-          }}
-        />
-      </label>
-      <label>
-        To
-        <input
-          type="date"
-          min={filters.from || view.dataStart}
-          max={view.today}
-          value={filters.to}
-          onChange={(e) => {
-            if (!e.target.value) return;
-            onChange({ ...filters, to: e.target.value, preset: "custom" });
-          }}
-        />
-      </label>
+      <DayField
+        label="From"
+        value={filters.from}
+        min={view.dataStart}
+        max={planZoneToday()}
+        onPick={(from) => onChange({ ...filters, from, preset: "custom" })}
+      />
+      <DayField
+        label="To"
+        value={filters.to}
+        min={view.dataStart}
+        max={planZoneToday()}
+        onPick={(to) => onChange({ ...filters, to, preset: "custom" })}
+      />
       <label>
         Community
         <select
@@ -973,6 +971,58 @@ function FunnelStep({ label, value, pct, width }: { label: string; value: number
   );
 }
 
+function DayField({
+  label,
+  value,
+  min,
+  max,
+  onPick,
+}: {
+  label: string;
+  value: string;
+  min: string;
+  max: string;
+  onPick: (day: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const focused = useRef(false);
+  const committed = useRef(value);
+  useEffect(() => {
+    committed.current = value;
+    if (!focused.current) setDraft(value);
+  }, [value]);
+  function commit(next: string) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(next) || next === committed.current) return;
+    committed.current = next;
+    onPick(next);
+  }
+  return (
+    <label>
+      {label}
+      <input
+        type="date"
+        min={min}
+        max={max}
+        value={draft}
+        onFocus={() => {
+          focused.current = true;
+        }}
+        onBlur={(e) => {
+          focused.current = false;
+          const next = e.currentTarget.value;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(next)) commit(next);
+          else setDraft(value);
+        }}
+        onChange={(e) => {
+          const next = e.target.value;
+          setDraft(next);
+          commit(next);
+        }}
+      />
+    </label>
+  );
+}
+
 function pretty(iso: string): string {
   const [y, m, d] = iso.split("-").map(Number);
   return new Date(Date.UTC(y!, (m ?? 1) - 1, d ?? 1)).toLocaleDateString("en-US", {
@@ -1072,7 +1122,7 @@ function Health({ data }: { data: Dashboard }) {
                       </div>
                     </td>
                     <td>{c.active ? <span className="fdash-ok">Active</span> : <span className="fdash-flag">Inactive{c.daysInactive !== null ? ` · ${c.daysInactive}d` : ""}</span>}</td>
-                    <td className="is-num">{c.lastActivityAt ? pretty(c.lastActivityAt.slice(0, 10)) : "—"}</td>
+                    <td className="is-num">{c.lastActivityAt ? pretty(planZoneDay(c.lastActivityAt)) : "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1311,7 +1361,7 @@ function Communities({
                   <td className="is-num">{c.plans}</td>
                   <td className="is-num">{c.bulletinPosts}</td>
                   <td className="is-num">{c.activeMembers}</td>
-                  <td className="is-num">{c.lastActivityAt ? pretty(c.lastActivityAt.slice(0, 10)) : "—"}</td>
+                  <td className="is-num">{c.lastActivityAt ? pretty(planZoneDay(c.lastActivityAt)) : "—"}</td>
                   <td>
                     <FoundingCommunityControls
                       id={c.id}
@@ -1500,7 +1550,7 @@ function UsersPage({
                   <td>{u.neighborhoodName ?? "—"}</td>
                   <td>{u.phoneTail ? `•••${u.phoneTail}` : "—"}</td>
                   <td>{u.onboardingComplete ? "Yes" : "No"}</td>
-                  <td className="is-num">{u.createdAt ? pretty(u.createdAt.slice(0, 10)) : "—"}</td>
+                  <td className="is-num">{u.createdAt ? pretty(planZoneDay(u.createdAt)) : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -1676,7 +1726,7 @@ function GodView({ filters, onSelectUser }: { filters: DashFilters; onSelectUser
                     <span
                       key={hour}
                       className="fdash-heat-cell"
-                      title={`${HEAT_DAYS[day]} ${hour}:00 UTC · ${count}`}
+                      title={`${HEAT_DAYS[day]} ${hour}:00 ET · ${count}`}
                       style={{ background: heatColor(count, data.heatmap.max) }}
                     />
                   ))}
@@ -1893,7 +1943,7 @@ function Operations({
                       <strong>{n.thumb === "up" ? "Up" : "Down"}</strong> · {n.planTitle}
                       <div className="fdash-muted">{n.note}</div>
                     </td>
-                    <td className="is-num">{pretty(n.createdAt.slice(0, 10))}</td>
+                    <td className="is-num">{pretty(planZoneDay(n.createdAt))}</td>
                   </tr>
                 ))}
               </tbody>

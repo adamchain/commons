@@ -17,6 +17,7 @@ import {
 import type { AdminDashboardView } from "../store.js";
 import { buildCoverCatalog, invalidateCoverCatalogCache } from "../lib/coverCatalog.js";
 import { limitPlanTitle, MAX_PLAN_DESCRIPTION_LEN } from "../lib/planTitle.js";
+import { calendarDayFromIso, calendarDayInPlanZone, weekdayHourInPlanZone, zonedTimestamp } from "../lib/planTime.js";
 
 const adminRouter = Router();
 
@@ -72,14 +73,10 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction): Pr
 
 adminRouter.use(requireAdmin);
 
-function isoDay(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
-
 function addDays(iso: string, delta: number): string {
   const d = new Date(`${iso}T12:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() + delta);
-  return isoDay(d);
+  return calendarDayInPlanZone(d);
 }
 
 function emptyHeatmap(): number[][] {
@@ -87,15 +84,13 @@ function emptyHeatmap(): number[][] {
 }
 
 function bumpHeatmap(matrix: number[][], iso: string): void {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return;
-  const day = d.getUTCDay();
-  const hr = d.getUTCHours();
-  matrix[day][hr] += 1;
+  const slot = weekdayHourInPlanZone(iso);
+  if (!slot) return;
+  matrix[slot.weekday]![slot.hour]! += 1;
 }
 
 function seriesLastNDays(n: number): Map<string, number> {
-  const today = isoDay(new Date());
+  const today = calendarDayInPlanZone();
   const map = new Map<string, number>();
   for (let i = n - 1; i >= 0; i--) {
     map.set(addDays(today, -i), 0);
@@ -254,7 +249,7 @@ adminRouter.get("/summary", async (_req, res) => {
   const neighborhoods = store.listNeighborhoods();
   const hoodName = new Map(neighborhoods.map((n) => [n.id, n.name]));
 
-  const today = isoDay(new Date());
+  const today = calendarDayInPlanZone();
   const d7 = addDays(today, -6);
   const d14 = addDays(today, -13);
   const d30 = addDays(today, -29);
@@ -263,7 +258,7 @@ adminRouter.get("/summary", async (_req, res) => {
   const plansByDay = seriesLastNDays(14);
 
   const heatmap = emptyHeatmap();
-  const since7 = addDays(today, -6) + "T00:00:00.000Z";
+  const since7 = new Date(zonedTimestamp(d7, "00:00:00")).toISOString();
   const activeUserIds = new Set<string>();
   const engagedUsers = new Set<string>();
   let userMessageCount = 0;
@@ -273,13 +268,13 @@ adminRouter.get("/summary", async (_req, res) => {
 
   for (const u of users) {
     bumpHeatmap(heatmap, u.createdAt);
-    const day = u.createdAt.slice(0, 10);
-    if (signupsByDay.has(day)) signupsByDay.set(day, (signupsByDay.get(day) ?? 0) + 1);
+    const day = calendarDayFromIso(u.createdAt);
+    if (day && signupsByDay.has(day)) signupsByDay.set(day, (signupsByDay.get(day) ?? 0) + 1);
   }
   for (const p of plans) {
     bumpHeatmap(heatmap, p.createdAt);
-    const day = p.createdAt.slice(0, 10);
-    if (plansByDay.has(day)) plansByDay.set(day, (plansByDay.get(day) ?? 0) + 1);
+    const day = calendarDayFromIso(p.createdAt);
+    if (day && plansByDay.has(day)) plansByDay.set(day, (plansByDay.get(day) ?? 0) + 1);
     if (p.createdAt >= since7) activeUserIds.add(p.creatorId);
   }
   for (const m of messages) {
@@ -300,8 +295,16 @@ adminRouter.get("/summary", async (_req, res) => {
 
   const maxHeat = Math.max(1, ...heatmap.flat());
 
-  const usersInRange = (since: string) => users.filter((u) => u.createdAt >= since).length;
-  const plansInRange = (since: string) => plans.filter((p) => p.createdAt >= since).length;
+  const usersInRange = (sinceDay: string) =>
+    users.filter((u) => {
+      const day = calendarDayFromIso(u.createdAt);
+      return !!day && day >= sinceDay;
+    }).length;
+  const plansInRange = (sinceDay: string) =>
+    plans.filter((p) => {
+      const day = calendarDayFromIso(p.createdAt);
+      return !!day && day >= sinceDay;
+    }).length;
 
   let onboarded = 0;
   let seedUsers = 0;
@@ -375,7 +378,7 @@ adminRouter.get("/summary", async (_req, res) => {
       signups: [...signupsByDay.entries()].map(([date, count]) => ({ date, count })),
       plans: [...plansByDay.entries()].map(([date, count]) => ({ date, count })),
     },
-    heatmap: { matrix: heatmap, max: maxHeat, label: "UTC — signups, plans, messages, RSVPs" },
+    heatmap: { matrix: heatmap, max: maxHeat, label: "New York time — signups, plans, messages, RSVPs" },
     neighborhoodsTop,
     topInterests,
     recentLogs: logs.map((l) => ({ id: l.id, event: l.event, createdAt: l.createdAt })),

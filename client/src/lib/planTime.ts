@@ -109,6 +109,15 @@ export function planZoneToday(now: Date = new Date()): string {
   }).format(now);
 }
 
+/** Calendar day of an instant in Philadelphia. A date-only string is already a calendar day. */
+export function planZoneDay(iso: string | null | undefined): string {
+  if (!iso) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return iso.slice(0, 10);
+  return planZoneToday(new Date(t));
+}
+
 /** A plan stays live until it ends. Once its calendar day is over it belongs
  *  in Past, even if the end clock never landed. Anytime and unlocked
  *  this-week ideas stay live until their own window closes. */
