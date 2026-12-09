@@ -182,36 +182,68 @@ export async function listDefaultImages(): Promise<{ url: string; label: string 
  * Categorized cover catalog for the create-plan picker — one group per folder
  * under `defaults/` (Coffee, Food, Events, …).
  */
+async function runPool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const item = items[next];
+      next += 1;
+      if (item !== undefined) await fn(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+}
+
 export async function listDefaultCatalog(): Promise<CoverCatalogCategory[]> {
   const bucketName = gcsBucketName();
   if (!bucketName) return [];
 
   const rawPrefix = process.env.GCS_DEFAULTS_PREFIX?.trim() || "defaults/";
   const prefix = rawPrefix.endsWith("/") ? rawPrefix : `${rawPrefix}/`;
+  // A CDN/public base doesn't need Firebase download tokens. Skipping the
+  // per-object metadata write keeps the first catalog load to one list call.
+  const needsToken = !process.env.GCS_PUBLIC_BASE_URL?.trim();
 
   const [files] = await client().bucket(bucketName).getFiles({ prefix });
-  const byCat = new Map<string, CoverCatalogItem[]>();
+  const images: { name: string; token?: string }[] = [];
+  const missing: { file: (typeof files)[number]; custom: Record<string, string | undefined>; token: string }[] = [];
 
   for (const file of files) {
     const name = file.name;
     if (name === prefix || !/\.(png|jpe?g|gif|webp|avif)$/i.test(name)) continue;
-    const custom = (file.metadata?.metadata ?? {}) as Record<string, string | undefined>;
-    let token = custom.firebaseStorageDownloadTokens?.split(",")[0]?.trim();
-    if (!token) {
-      // Backfill a download token so the URL is readable on Firebase buckets.
-      token = randomUUID();
-      try {
-        await file.setMetadata({
-          metadata: { ...custom, firebaseStorageDownloadTokens: token },
-        });
-      } catch {
-        token = undefined;
-      }
+    if (!needsToken) {
+      images.push({ name });
+      continue;
     }
-    const category = categoryFromObjectName(name, prefix);
+    const custom = (file.metadata?.metadata ?? {}) as Record<string, string | undefined>;
+    const token = custom.firebaseStorageDownloadTokens?.split(",")[0]?.trim();
+    if (token) {
+      images.push({ name, token });
+    } else {
+      missing.push({ file, custom, token: randomUUID() });
+    }
+  }
+
+  // Backfill tokens in parallel. Doing this one file at a time made the Images
+  // tab wait on a storage round-trip per cover.
+  await runPool(missing, 12, async (row) => {
+    try {
+      await row.file.setMetadata({
+        metadata: { ...row.custom, firebaseStorageDownloadTokens: row.token },
+      });
+      images.push({ name: row.file.name, token: row.token });
+    } catch {
+      images.push({ name: row.file.name });
+    }
+  });
+
+  const byCat = new Map<string, CoverCatalogItem[]>();
+  for (const img of images) {
+    const category = categoryFromObjectName(img.name, prefix);
     const item: CoverCatalogItem = {
-      url: publicUrl(bucketName, name, token),
-      label: labelFromObjectName(name),
+      url: publicUrl(bucketName, img.name, img.token),
+      label: labelFromObjectName(img.name),
       category,
     };
     const list = byCat.get(category) ?? [];
