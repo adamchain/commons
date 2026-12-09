@@ -3,9 +3,9 @@ import type { Request, Response, NextFunction } from "express";
 import { sessionVersionMatches, verifySessionToken } from "../lib/jwt.js";
 import { isAdminPhone } from "../lib/adminPhones.js";
 import { isGcsConfigured, listDefaultCatalog, parseDataUrl, uploadCoverImage } from "../lib/gcs.js";
-import { store } from "../store.js";
+import { store, type PlanRecord, type UserRecord } from "../store.js";
 import { listAllUsers, findUserById } from "../userRepo.js";
-import { runBehaviorAgent, analyzeUserBehavior } from "../lib/behaviorAgent.js";
+import { runBehaviorAgent, analyzeUserBehavior, type BehaviorReport } from "../lib/behaviorAgent.js";
 import { communityCategoriesOf, normalizeCommunityCategory } from "../types/shared.js";
 import { buildCoverCatalog, invalidateCoverCatalogCache } from "../lib/coverCatalog.js";
 
@@ -90,6 +90,62 @@ function seriesLastNDays(n: number): Map<string, number> {
   return map;
 }
 
+const BEHAVIOR_CACHE_MS = 30_000;
+let behaviorCache: { at: number; report: BehaviorReport } | null = null;
+
+function hoodNameMap(): Map<string, string> {
+  return new Map(store.listNeighborhoods().map((n) => [n.id, n.name]));
+}
+
+/** One pass over plans and RSVPs. The user table is not part of the overview payload. */
+function userDirectory(users: UserRecord[], plans: PlanRecord[]) {
+  const hoodName = hoodNameMap();
+  const hostedByUser = new Map<string, number>();
+  for (const p of plans) hostedByUser.set(p.creatorId, (hostedByUser.get(p.creatorId) ?? 0) + 1);
+  const rsvpsByUser = new Map<string, number>();
+  for (const pa of store.listAllParticipations()) {
+    rsvpsByUser.set(pa.userId, (rsvpsByUser.get(pa.userId) ?? 0) + 1);
+  }
+  const neighborhoodOf = (u: UserRecord) => u.neighborhoodIds?.[0] ?? u.neighborhoodId ?? null;
+  return {
+    recentUsers: users.slice(0, 30).map((u) => {
+      const neighborhoodId = neighborhoodOf(u);
+      return {
+        id: u.id,
+        firstName: u.firstName || "—",
+        phoneNumber: u.phoneNumber,
+        neighborhoodId,
+        neighborhoodName: hoodName.get(neighborhoodId ?? "") ?? null,
+        onboardingComplete: u.onboardingComplete,
+        accountSource: u.accountSource ?? "verify",
+        interestsCount: (u.interests ?? []).length,
+        networkSize: u.networkIds?.length ?? 0,
+        createdAt: u.createdAt,
+      };
+    }),
+    userTable: users.map((u) => {
+      const neighborhoodId = neighborhoodOf(u);
+      return {
+        id: u.id,
+        firstName: u.firstName || "",
+        phoneNumber: u.phoneNumber,
+        neighborhoodId,
+        neighborhoodName: hoodName.get(neighborhoodId ?? "") ?? null,
+        onboardingComplete: u.onboardingComplete,
+        accountSource: u.accountSource ?? "verify",
+        interests: u.interests ?? [],
+        createdAt: u.createdAt,
+        plansHosted: hostedByUser.get(u.id) ?? 0,
+        rsvps: rsvpsByUser.get(u.id) ?? 0,
+      };
+    }),
+  };
+}
+
+function usersById(): Map<string, UserRecord> {
+  return new Map(store.listUsers().map((u) => [u.id, u]));
+}
+
 adminRouter.get("/summary", async (_req, res) => {
   const users = await listAllUsers();
   const plans = store.listPlans();
@@ -112,6 +168,14 @@ adminRouter.get("/summary", async (_req, res) => {
   const plansByDay = seriesLastNDays(14);
 
   const heatmap = emptyHeatmap();
+  const since7 = addDays(today, -6) + "T00:00:00.000Z";
+  const activeUserIds = new Set<string>();
+  const engagedUsers = new Set<string>();
+  let userMessageCount = 0;
+  let messages7d = 0;
+  let going = 0;
+  let interested = 0;
+
   for (const u of users) {
     bumpHeatmap(heatmap, u.createdAt);
     const day = u.createdAt.slice(0, 10);
@@ -121,43 +185,41 @@ adminRouter.get("/summary", async (_req, res) => {
     bumpHeatmap(heatmap, p.createdAt);
     const day = p.createdAt.slice(0, 10);
     if (plansByDay.has(day)) plansByDay.set(day, (plansByDay.get(day) ?? 0) + 1);
+    if (p.createdAt >= since7) activeUserIds.add(p.creatorId);
   }
-  for (const m of messages) bumpHeatmap(heatmap, m.createdAt);
-  for (const pa of parts) bumpHeatmap(heatmap, pa.updatedAt);
+  for (const m of messages) {
+    bumpHeatmap(heatmap, m.createdAt);
+    if (m.createdAt >= since7) messages7d++;
+    if (m.kind === "user") {
+      userMessageCount++;
+      if (m.createdAt >= since7) activeUserIds.add(m.senderId);
+    }
+  }
+  for (const pa of parts) {
+    bumpHeatmap(heatmap, pa.updatedAt);
+    if (pa.state === "going") going++;
+    else if (pa.state === "interested") interested++;
+    if (pa.state === "going" || pa.state === "interested") engagedUsers.add(pa.userId);
+    if (pa.updatedAt >= since7) activeUserIds.add(pa.userId);
+  }
 
   const maxHeat = Math.max(1, ...heatmap.flat());
 
   const usersInRange = (since: string) => users.filter((u) => u.createdAt >= since).length;
   const plansInRange = (since: string) => plans.filter((p) => p.createdAt >= since).length;
-  const msgsInRange = (since: string) => messages.filter((m) => m.createdAt >= since).length;
 
-  const onboarded = users.filter((u) => u.onboardingComplete).length;
-  const seedUsers = users.filter((u) => u.accountSource === "seed").length;
-
-  const going = parts.filter((p) => p.state === "going").length;
-  const interested = parts.filter((p) => p.state === "interested").length;
+  let onboarded = 0;
+  let seedUsers = 0;
+  let usersWithRsvp = 0;
+  for (const u of users) {
+    if (u.onboardingComplete) onboarded++;
+    if (u.accountSource === "seed") seedUsers++;
+    if (engagedUsers.has(u.id)) usersWithRsvp++;
+  }
 
   const uniqueCreators = new Set(plans.map((p) => p.creatorId));
   const dms = convs.filter((c) => c.type === "dm").length;
   const groups = convs.filter((c) => c.type === "group").length;
-
-  const activeUserIds = new Set<string>();
-  const since7 = addDays(today, -6) + "T00:00:00.000Z";
-  for (const m of messages) {
-    if (m.createdAt >= since7 && m.kind === "user") activeUserIds.add(m.senderId);
-  }
-  for (const pa of parts) {
-    if (pa.updatedAt >= since7) activeUserIds.add(pa.userId);
-  }
-  for (const p of plans) {
-    if (p.createdAt >= since7) activeUserIds.add(p.creatorId);
-  }
-
-  const userById = new Map(users.map((u) => [u.id, u]));
-  const signedUpWithActivity = users.filter((u) => {
-    const acts = store.listParticipationsForUser(u.id);
-    return acts.some((a) => a.state === "going" || a.state === "interested");
-  }).length;
 
   const hoodCounts = new Map<string, number>();
   for (const u of users) {
@@ -197,7 +259,7 @@ adminRouter.get("/summary", async (_req, res) => {
       goingRsvps: going,
       interestedRsvps: interested,
       totalMessages: messages.length,
-      userMessages: messages.filter((m) => m.kind === "user").length,
+      userMessages: userMessageCount,
       groupChats: groups,
       dms: dms,
       planSuggestions: suggestions.length,
@@ -205,14 +267,14 @@ adminRouter.get("/summary", async (_req, res) => {
       feedbackDown: thumbDown,
       declines7d: declines.filter((d) => d.createdAt >= since7).length,
       wauProxy: activeUserIds.size,
-      usersWithRsvp: signedUpWithActivity,
+      usersWithRsvp,
     },
     ranges: {
       signups7d: usersInRange(d7),
       signups14d: usersInRange(d14),
       signups30d: usersInRange(d30),
       plans7d: plansInRange(d7),
-      messages7d: msgsInRange(since7),
+      messages7d,
     },
     series14d: {
       signups: [...signupsByDay.entries()].map(([date, count]) => ({ date, count })),
@@ -222,34 +284,12 @@ adminRouter.get("/summary", async (_req, res) => {
     neighborhoodsTop,
     topInterests,
     recentLogs: logs.map((l) => ({ id: l.id, event: l.event, createdAt: l.createdAt })),
-    recentUsers: users.slice(0, 30).map((u) => ({
-      id: u.id,
-      firstName: u.firstName || "—",
-      phoneNumber: u.phoneNumber,
-      neighborhoodId: u.neighborhoodIds?.[0] ?? u.neighborhoodId,
-      neighborhoodName:
-        hoodName.get(u.neighborhoodIds?.[0] ?? u.neighborhoodId ?? "") ?? null,
-      onboardingComplete: u.onboardingComplete,
-      accountSource: u.accountSource ?? "verify",
-      interestsCount: (u.interests ?? []).length,
-      networkSize: u.networkIds?.length ?? 0,
-      createdAt: u.createdAt,
-    })),
-    userTable: users.map((u) => ({
-      id: u.id,
-      firstName: u.firstName || "",
-      phoneNumber: u.phoneNumber,
-      neighborhoodId: u.neighborhoodIds?.[0] ?? u.neighborhoodId,
-      neighborhoodName:
-        hoodName.get(u.neighborhoodIds?.[0] ?? u.neighborhoodId ?? "") ?? null,
-      onboardingComplete: u.onboardingComplete,
-      accountSource: u.accountSource ?? "verify",
-      interests: u.interests ?? [],
-      createdAt: u.createdAt,
-      plansHosted: plans.filter((p) => p.creatorId === u.id).length,
-      rsvps: store.listParticipationsForUser(u.id).length,
-    })),
   });
+});
+
+adminRouter.get("/directory", async (_req, res) => {
+  const users = await listAllUsers();
+  res.json(userDirectory(users, store.listPlans()));
 });
 
 // ---- Single user: full profile + activity (admin drill-down) ----
@@ -268,6 +308,11 @@ adminRouter.get("/users/:id", async (req, res) => {
       : [];
 
   const allPlans = store.listPlans();
+  const planById = new Map(allPlans.map((p) => [p.id, p]));
+  const goingByPlan = new Map<string, number>();
+  for (const pa of store.listAllParticipations()) {
+    if (pa.state === "going") goingByPlan.set(pa.planId, (goingByPlan.get(pa.planId) ?? 0) + 1);
+  }
   const hosted = allPlans
     .filter((p) => p.creatorId === id)
     .sort((a, b) => (a.date < b.date ? 1 : -1))
@@ -276,21 +321,22 @@ adminRouter.get("/users/:id", async (req, res) => {
       title: p.title,
       date: p.date,
       cancelled: Boolean(p.cancelledAt),
-      goingCount: store.listParticipationsForPlan(p.id).filter((q) => q.state === "going").length,
+      goingCount: goingByPlan.get(p.id) ?? 0,
     }));
 
   const parts = store.listParticipationsForUser(id);
   const participations: { planId: string; title: string; date: string; state: string }[] = [];
   for (const pa of parts) {
-    const plan = store.findPlanById(pa.planId);
+    const plan = planById.get(pa.planId);
     if (!plan || plan.creatorId === id) continue; // hosting shown separately
     participations.push({ planId: plan.id, title: plan.title, date: plan.date, state: pa.state });
   }
   participations.sort((a, b) => (a.date < b.date ? 1 : -1));
 
-  const messagesCount = store
-    .listAllMessages()
-    .filter((m) => m.senderId === id && m.kind === "user").length;
+  let messagesCount = 0;
+  for (const m of store.listAllMessages()) {
+    if (m.senderId === id && m.kind === "user") messagesCount++;
+  }
 
   res.json({
     user: {
@@ -301,10 +347,6 @@ adminRouter.get("/users/:id", async (req, res) => {
       neighborhoodIds: hoodIds,
       neighborhoodNames: hoodIds.map((h) => hoodName.get(h) ?? h),
       interests: u.interests ?? [],
-      avatarSeed: u.avatarSeed,
-      avatarStyle: u.avatarStyle,
-      avatarPhotoDataUrl: u.avatarPhotoDataUrl ?? null,
-      avatarParams: u.avatarParams ?? null,
       accountSource: u.accountSource ?? "verify",
       onboardingComplete: u.onboardingComplete,
       createdAt: u.createdAt,
@@ -325,10 +367,17 @@ adminRouter.get("/users/:id", async (req, res) => {
   });
 });
 
-adminRouter.get("/behavior", async (_req, res) => {
+adminRouter.get("/behavior", async (req, res) => {
   try {
+    const fresh = req.query.fresh === "1";
+    if (!fresh && behaviorCache && Date.now() - behaviorCache.at < BEHAVIOR_CACHE_MS) {
+      res.json(behaviorCache.report);
+      return;
+    }
     const users = await listAllUsers();
-    res.json(runBehaviorAgent(users));
+    const report = runBehaviorAgent(users, { fresh });
+    behaviorCache = { at: Date.now(), report };
+    res.json(report);
   } catch (err) {
     console.error("[admin] behavior agent failed", err);
     res.status(500).json({ error: "Behavior agent failed to run." });
@@ -366,7 +415,6 @@ adminRouter.get("/card-images", async (_req, res) => {
     console.error("[admin] cover catalog failed", err);
   }
   res.json({
-    images: store.listCardImages(),
     catalog,
     gcsConfigured: isGcsConfigured(),
   });
@@ -478,7 +526,7 @@ adminRouter.post("/card-images/seed-defaults", async (_req, res) => {
     added.push(store.addCardImage(def));
   }
   invalidateCoverCatalogCache();
-  res.json({ added: added.length, images: store.listCardImages() });
+  res.json({ added: added.length });
 });
 
 adminRouter.delete("/card-images/:id", (req, res) => {
@@ -500,9 +548,9 @@ adminRouter.get("/communities", async (req, res) => {
   const filtered =
     status === "all" ? all : all.filter((c) => c.creationStatus === status);
   filtered.sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
-  const rows = await Promise.all(
-    filtered.map(async (c) => {
-      const organizer = await findUserById(c.organizerId);
+  const byUser = usersById();
+  const rows = filtered.map((c) => {
+      const organizer = byUser.get(c.organizerId);
       return {
         id: c.id,
         name: c.name,
@@ -517,8 +565,7 @@ adminRouter.get("/communities", async (req, res) => {
         submittedAt: c.submittedAt,
         creationStatus: c.creationStatus,
       };
-    }),
-  );
+    });
   res.json({ communities: rows });
 });
 
@@ -645,10 +692,10 @@ const REPORT_REASON_LABELS: Record<string, string> = {
 
 adminRouter.get("/reports", async (_req, res) => {
   const rows = store.listReports();
-  const reports = await Promise.all(
-    rows.map(async (r) => {
-      const reporter = await findUserById(r.reporterId);
-      const target = await findUserById(r.targetUserId);
+  const byUser = usersById();
+  const reports = rows.map((r) => {
+      const reporter = byUser.get(r.reporterId);
+      const target = byUser.get(r.targetUserId);
       const plan = r.planId ? store.findPlanById(r.planId) : undefined;
       return {
         id: r.id,
@@ -668,8 +715,7 @@ adminRouter.get("/reports", async (_req, res) => {
         source: r.source ?? "report",
         contentKind: r.contentKind ?? null,
       };
-    }),
-  );
+    });
   res.json({ reports });
 });
 

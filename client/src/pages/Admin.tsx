@@ -48,31 +48,38 @@ type AdminSummary = {
   neighborhoodsTop: { id: string; name: string; count: number }[];
   topInterests: { tag: string; count: number }[];
   recentLogs: { id: string; event: string; createdAt: string }[];
-  recentUsers: {
-    id: string;
-    firstName: string;
-    phoneNumber: string;
-    neighborhoodId: string | null;
-    neighborhoodName: string | null;
-    onboardingComplete: boolean;
-    accountSource: string;
-    interestsCount: number;
-    networkSize: number;
-    createdAt: string;
-  }[];
-  userTable: {
-    id: string;
-    firstName: string;
-    phoneNumber: string;
-    neighborhoodId: string | null;
-    neighborhoodName: string | null;
-    onboardingComplete: boolean;
-    accountSource: string;
-    interests: InterestTag[];
-    createdAt: string;
-    plansHosted: number;
-    rsvps: number;
-  }[];
+};
+
+type AdminRecentUser = {
+  id: string;
+  firstName: string;
+  phoneNumber: string;
+  neighborhoodId: string | null;
+  neighborhoodName: string | null;
+  onboardingComplete: boolean;
+  accountSource: string;
+  interestsCount: number;
+  networkSize: number;
+  createdAt: string;
+};
+
+type AdminUserRow = {
+  id: string;
+  firstName: string;
+  phoneNumber: string;
+  neighborhoodId: string | null;
+  neighborhoodName: string | null;
+  onboardingComplete: boolean;
+  accountSource: string;
+  interests: InterestTag[];
+  createdAt: string;
+  plansHosted: number;
+  rsvps: number;
+};
+
+type AdminDirectory = {
+  recentUsers: AdminRecentUser[];
+  userTable: AdminUserRow[];
 };
 
 type BehaviorSeverity = "critical" | "high" | "medium" | "low";
@@ -452,7 +459,7 @@ function LazyCardImage({ src, alt }: { src: string; alt: string }) {
           observer.disconnect();
         }
       },
-      { rootMargin: "240px 0px" },
+      { rootMargin: "80px 0px" },
     );
     observer.observe(el);
     return () => observer.disconnect();
@@ -460,7 +467,7 @@ function LazyCardImage({ src, alt }: { src: string; alt: string }) {
 
   return (
     <div ref={frameRef} className="admin-cardimg-frame">
-      {active ? <img src={src} alt={alt} title={alt} decoding="async" /> : null}
+      {active ? <img src={src} alt={alt} title={alt} decoding="async" loading="lazy" /> : null}
     </div>
   );
 }
@@ -471,6 +478,7 @@ function LazyCardImage({ src, alt }: { src: string; alt: string }) {
  */
 function CardImagesManager() {
   const [catalog, setCatalog] = useState<CoverCatalogCategory[] | null>(null);
+  const [shown, setShown] = useState(24);
   const [gcsConfigured, setGcsConfigured] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [url, setUrl] = useState("");
@@ -483,7 +491,6 @@ function CardImagesManager() {
   const load = useCallback(async () => {
     try {
       const r = await api<{
-        images: CardImage[];
         catalog?: CoverCatalogCategory[];
         gcsConfigured?: boolean;
       }>("/api/admin/card-images");
@@ -504,6 +511,7 @@ function CardImagesManager() {
     if (filter === "all") return allImages;
     return allImages.filter((img) => img.category === filter || catalog?.find((c) => c.id === filter)?.label === img.category);
   }, [allImages, catalog, filter]);
+  const page = visible.slice(0, shown);
 
   const categoryChoices = useMemo(() => {
     const extra = (catalog ?? []).map((c) => c.label);
@@ -707,7 +715,10 @@ function CardImagesManager() {
               <button
                 type="button"
                 className={`admin-chip admin-chip-btn ${filter === "all" ? "is-on" : ""}`}
-                onClick={() => setFilter("all")}
+                onClick={() => {
+                  setShown(24);
+                  setFilter("all");
+                }}
               >
                 All <strong>{allImages.length}</strong>
               </button>
@@ -716,14 +727,17 @@ function CardImagesManager() {
                   key={c.id}
                   type="button"
                   className={`admin-chip admin-chip-btn ${filter === c.label ? "is-on" : ""}`}
-                  onClick={() => setFilter(c.label)}
+                  onClick={() => {
+                    setShown(24);
+                    setFilter(c.label);
+                  }}
                 >
                   {c.label} <strong>{c.images.length}</strong>
                 </button>
               ))}
             </div>
             <div className="admin-cardimg-grid">
-              {visible.map((img) => (
+              {page.map((img) => (
                 <figure key={`${img.libraryId ?? "gcs"}:${img.url}`} className="admin-cardimg">
                   <LazyCardImage src={img.url} alt={img.label || "Card image"} />
                   <figcaption className="admin-cardimg-cap">
@@ -759,6 +773,13 @@ function CardImagesManager() {
                 </figure>
               ))}
             </div>
+            {shown < visible.length ? (
+              <p style={{ margin: "0.85rem 0 0" }}>
+                <button type="button" className="admin-btn admin-btn--ghost" onClick={() => setShown((n) => n + 24)}>
+                  Show more ({visible.length - shown} left)
+                </button>
+              </p>
+            ) : null}
             {gcsConfigured ? (
               <p style={{ margin: "0.85rem 0 0" }}>
                 <button type="button" className="admin-btn admin-btn--ghost" onClick={() => void seedDefaults()} disabled={busy}>
@@ -1425,50 +1446,89 @@ function ReviewInbox() {
   );
 }
 
+function adminLoadError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : "Failed to load";
+  if (msg.startsWith("401:")) {
+    return "Sign in with an admin phone via onboarding (Twilio Verify), then return here.";
+  }
+  if (msg.startsWith("403:")) return "This account is not on the admin phone list.";
+  return msg;
+}
+
 export function AdminPage() {
   const [summary, setSummary] = useState<AdminSummary | null>(null);
   const [behavior, setBehavior] = useState<BehaviorReport | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [behaviorLoading, setBehaviorLoading] = useState(false);
+  const [behaviorError, setBehaviorError] = useState<string | null>(null);
+  const [directory, setDirectory] = useState<AdminDirectory | null>(null);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [userQuery, setUserQuery] = useState("");
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [tab, setTab] = useState<AdminTab>("overview");
 
-  const load = useCallback(async () => {
+  const loadSummary = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [data, agent] = await Promise.all([
-        api<AdminSummary>("/api/admin/summary"),
-        api<BehaviorReport>("/api/admin/behavior"),
-      ]);
-      setSummary(data);
-      setBehavior(agent);
+      setSummary(await api<AdminSummary>("/api/admin/summary"));
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Failed to load";
-      if (msg.startsWith("401:")) {
-        setError("Sign in with an admin phone via onboarding (Twilio Verify), then return here.");
-      } else if (msg.startsWith("403:")) {
-        setError("This account is not on the admin phone list.");
-      } else {
-        setError(msg);
-      }
+      setError(adminLoadError(e));
       setSummary(null);
-      setBehavior(null);
     } finally {
       setLoading(false);
     }
   }, []);
 
+  const loadBehavior = useCallback(async (fresh: boolean) => {
+    setBehaviorLoading(true);
+    setBehaviorError(null);
+    try {
+      setBehavior(await api<BehaviorReport>(fresh ? "/api/admin/behavior?fresh=1" : "/api/admin/behavior"));
+    } catch (e) {
+      setBehaviorError(adminLoadError(e));
+      setBehavior(null);
+    } finally {
+      setBehaviorLoading(false);
+    }
+  }, []);
+
+  const loadDirectory = useCallback(async () => {
+    setDirectoryLoading(true);
+    setDirectoryError(null);
+    try {
+      setDirectory(await api<AdminDirectory>("/api/admin/directory"));
+    } catch (e) {
+      setDirectoryError(adminLoadError(e));
+      setDirectory(null);
+    } finally {
+      setDirectoryLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (tab !== "overview") return;
+    if (summary || loading || error) return;
+    void loadSummary();
+  }, [tab, summary, loading, error, loadSummary]);
+
+  useEffect(() => {
+    if (tab !== "overview" || behavior || behaviorLoading || behaviorError) return;
+    void loadBehavior(false);
+  }, [tab, behavior, behaviorLoading, behaviorError, loadBehavior]);
+
+  useEffect(() => {
+    if (tab !== "users" || directory || directoryLoading || directoryError) return;
+    void loadDirectory();
+  }, [tab, directory, directoryLoading, directoryError, loadDirectory]);
 
   const filteredUsers = useMemo(() => {
-    if (!summary) return [];
+    if (!directory) return [];
     const q = userQuery.trim().toLowerCase();
-    if (!q) return summary.userTable;
-    return summary.userTable.filter((u) => {
+    if (!q) return directory.userTable;
+    return directory.userTable.filter((u) => {
       return (
         u.id.toLowerCase().includes(q) ||
         u.firstName.toLowerCase().includes(q) ||
@@ -1476,7 +1536,7 @@ export function AdminPage() {
         (u.neighborhoodName?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [summary, userQuery]);
+  }, [directory, userQuery]);
 
   const heatLegend = useMemo(() => {
     if (!summary) return null;
@@ -1515,7 +1575,19 @@ export function AdminPage() {
             </p>
           </div>
           <div className="admin-actions">
-            <button type="button" className="admin-btn admin-btn--ghost" onClick={() => void load()} disabled={loading}>
+            <button
+              type="button"
+              className="admin-btn admin-btn--ghost"
+              disabled={(tab !== "overview" && tab !== "users") || loading || behaviorLoading || directoryLoading}
+              onClick={() => {
+                if (tab === "overview") {
+                  void loadSummary();
+                  void loadBehavior(true);
+                } else if (tab === "users") {
+                  void loadDirectory();
+                }
+              }}
+            >
               Refresh
             </button>
             <Link to="/onboarding" className="admin-link">
@@ -1551,7 +1623,7 @@ export function AdminPage() {
           <ReportsReview />
         ) : (
           <>
-        {error ? (
+        {tab === "overview" && error ? (
           <div className="admin-card" style={{ marginBottom: "1rem" }}>
             <p className="admin-err" style={{ margin: 0 }}>
               {error}
@@ -1563,17 +1635,19 @@ export function AdminPage() {
           </div>
         ) : null}
 
-        {loading && !summary ? (
+        {tab === "overview" && (loading && !summary ? (
           <p className="admin-muted">Loading…</p>
         ) : summary ? (
           <>
-            {tab === "overview" && (
-            <>
             <ReviewInbox />
 
             {behavior ? (
               <BehaviorAgentPanel report={behavior} onSelectUser={setSelectedUserId} />
-            ) : null}
+            ) : behaviorError && !error ? (
+              <p className="admin-err">{behaviorError}</p>
+            ) : (
+              <p className="admin-muted">Scoring member behavior…</p>
+            )}
 
             <section className="admin-section">
               <h2 className="admin-section-title">North-star metrics</h2>
@@ -1738,10 +1812,19 @@ export function AdminPage() {
                 )}
               </div>
             </section>
-            </>
-            )}
+          </>
+        ) : null)}
 
             {tab === "users" && (
+            <>
+            {directoryError ? (
+              <div className="admin-card" style={{ marginBottom: "1rem" }}>
+                <p className="admin-err" style={{ margin: 0 }}>{directoryError}</p>
+              </div>
+            ) : null}
+            {!directory && !directoryError ? (
+              <p className="admin-muted">Loading…</p>
+            ) : directory ? (
             <>
             <section className="admin-section">
               <h2 className="admin-section-title">Users</h2>
@@ -1805,7 +1888,7 @@ export function AdminPage() {
               <h2 className="admin-section-title">Recently joined</h2>
               <div className="admin-card">
                 <ul className="admin-log-list">
-                  {summary.recentUsers.map((u) => (
+                  {(directory?.recentUsers ?? []).map((u) => (
                     <li
                       key={u.id}
                       className="admin-row-clickable"
@@ -1824,9 +1907,9 @@ export function AdminPage() {
               </div>
             </section>
             </>
+            ) : null}
+            </>
             )}
-          </>
-        ) : null}
           </>
         )}
       </div>
