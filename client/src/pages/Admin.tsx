@@ -48,7 +48,7 @@ function LazyCardImage({ src, alt }: { src: string; alt: string }) {
           observer.disconnect();
         }
       },
-      { rootMargin: "240px 0px" },
+      { rootMargin: "80px 0px" },
     );
     observer.observe(el);
     return () => observer.disconnect();
@@ -56,7 +56,7 @@ function LazyCardImage({ src, alt }: { src: string; alt: string }) {
 
   return (
     <div ref={frameRef} className="admin-cardimg-frame">
-      {active ? <img src={src} alt={alt} title={alt} decoding="async" /> : null}
+      {active ? <img src={src} alt={alt} title={alt} decoding="async" loading="lazy" /> : null}
     </div>
   );
 }
@@ -73,6 +73,7 @@ export function CardImagesManager() {
   const [label, setLabel] = useState("");
   const [category, setCategory] = useState("Other");
   const [filter, setFilter] = useState("all");
+  const [shown, setShown] = useState(24);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -100,6 +101,7 @@ export function CardImagesManager() {
     if (filter === "all") return allImages;
     return allImages.filter((img) => img.category === filter || catalog?.find((c) => c.id === filter)?.label === img.category);
   }, [allImages, catalog, filter]);
+  const page = visible.slice(0, shown);
 
   const categoryChoices = useMemo(() => {
     const extra = (catalog ?? []).map((c) => c.label);
@@ -303,7 +305,10 @@ export function CardImagesManager() {
               <button
                 type="button"
                 className={`admin-chip admin-chip-btn ${filter === "all" ? "is-on" : ""}`}
-                onClick={() => setFilter("all")}
+                onClick={() => {
+                  setShown(24);
+                  setFilter("all");
+                }}
               >
                 All <strong>{allImages.length}</strong>
               </button>
@@ -312,14 +317,17 @@ export function CardImagesManager() {
                   key={c.id}
                   type="button"
                   className={`admin-chip admin-chip-btn ${filter === c.label ? "is-on" : ""}`}
-                  onClick={() => setFilter(c.label)}
+                  onClick={() => {
+                    setShown(24);
+                    setFilter(c.label);
+                  }}
                 >
                   {c.label} <strong>{c.images.length}</strong>
                 </button>
               ))}
             </div>
             <div className="admin-cardimg-grid">
-              {visible.map((img) => (
+              {page.map((img) => (
                 <figure key={`${img.libraryId ?? "gcs"}:${img.url}`} className="admin-cardimg">
                   <LazyCardImage src={img.url} alt={img.label || "Card image"} />
                   <figcaption className="admin-cardimg-cap">
@@ -355,6 +363,13 @@ export function CardImagesManager() {
                 </figure>
               ))}
             </div>
+            {shown < visible.length ? (
+              <p style={{ margin: "0.85rem 0 0" }}>
+                <button type="button" className="admin-btn admin-btn--ghost" onClick={() => setShown((n) => n + 24)}>
+                  Show more ({visible.length - shown} left)
+                </button>
+              </p>
+            ) : null}
             {gcsConfigured ? (
               <p style={{ margin: "0.85rem 0 0" }}>
                 <button type="button" className="admin-btn admin-btn--ghost" onClick={() => void seedDefaults()} disabled={busy}>

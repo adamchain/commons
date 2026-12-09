@@ -2765,6 +2765,9 @@ export const store = {
   listCommunityMembershipsForUser(userId: string): CommunityMemberRecord[] {
     return snapshot.communityMembers.filter((m) => m.userId === userId);
   },
+  listAllCommunityMembers(): CommunityMemberRecord[] {
+    return [...snapshot.communityMembers];
+  },
   findCommunityMembership(communityId: string, userId: string): CommunityMemberRecord | undefined {
     return snapshot.communityMembers.find(
       (m) => m.communityId === communityId && m.userId === userId,

@@ -406,15 +406,17 @@ function usersOnDays(activity: Activity, days: string[]): Set<string> {
   return ids;
 }
 
-function goingCount(plan: PlanRecord, hostCounts: boolean): number {
-  const rows = store.listParticipationsForPlan(plan.id).filter((p) => p.state === "going");
+type PlanRsvp = { userId: string; state: string };
+
+function goingCount(plan: PlanRecord, hostCounts: boolean, byPlan: Map<string, PlanRsvp[]>): number {
+  const rows = (byPlan.get(plan.id) ?? []).filter((p) => p.state === "going");
   const ids = new Set(rows.map((p) => p.userId));
   if (hostCounts && !ids.has(plan.creatorId)) ids.add(plan.creatorId);
   return ids.size;
 }
 
-function hasJoin(plan: PlanRecord, seedIds: Set<string>): boolean {
-  return store.listParticipationsForPlan(plan.id).some(
+function hasJoin(plan: PlanRecord, seedIds: Set<string>, byPlan: Map<string, PlanRsvp[]>): boolean {
+  return (byPlan.get(plan.id) ?? []).some(
     (p) =>
       p.userId !== plan.creatorId &&
       !seedIds.has(p.userId) &&
@@ -487,6 +489,19 @@ export async function buildAdminDashboard(
   const dauDays = scope.rangeDays;
 
   const users = await listAllUsers();
+  const participationsByPlan = new Map<string, PlanRsvp[]>();
+  for (const pa of store.listAllParticipations()) {
+    const list = participationsByPlan.get(pa.planId);
+    if (list) list.push(pa);
+    else participationsByPlan.set(pa.planId, [pa]);
+  }
+  const membersByCommunity = new Map<string, { userId: string; status: string; joinedAt: string }[]>();
+  for (const member of store.listAllCommunityMembers()) {
+    const list = membersByCommunity.get(member.communityId);
+    const row = { userId: member.userId, status: member.status, joinedAt: member.joinedAt };
+    if (list) list.push(row);
+    else membersByCommunity.set(member.communityId, [row]);
+  }
   const allSeedIds = new Set(users.filter((u) => isSeed(u)).map((u) => u.id));
   const seedIds = scope.includeSeed ? new Set<string>() : allSeedIds;
   const userById = new Map(users.map((u) => [u.id, u]));
@@ -533,7 +548,9 @@ export async function buildAdminDashboard(
     return !!day && day >= minDay && day <= scope.to;
   }
 
-  const plans = store.listPlans().filter((plan) => {
+  const allPlans = store.listPlans();
+  const planById = new Map(allPlans.map((plan) => [plan.id, plan]));
+  const plans = allPlans.filter((plan) => {
     if (!scope.includeSeed && allSeedIds.has(plan.creatorId)) return false;
     if (scope.communityId && plan.communityId !== scope.communityId) return false;
     if (scope.neighborhoodId && plan.neighborhoodId !== scope.neighborhoodId) return false;
@@ -567,7 +584,7 @@ export async function buildAdminDashboard(
   const feedback = store.listAllFeedback().filter((row) => {
     if (!eventDayOk(row.createdAt)) return false;
     if (!scope.communityId && !scope.neighborhoodId) return true;
-    const plan = store.findPlanById(row.planId);
+    const plan = planById.get(row.planId);
     if (!plan) return false;
     if (scope.communityId && plan.communityId !== scope.communityId) return false;
     if (scope.neighborhoodId && plan.neighborhoodId !== scope.neighborhoodId) return false;
@@ -654,11 +671,11 @@ export async function buildAdminDashboard(
     return livePlans.filter((p) => outcomeOf(p) === "yes" && inRange(p.date.slice(0, 10), start, end));
   }
   function zeroJoinCount(rows: PlanRecord[]): number {
-    return rows.filter((p) => !hasJoin(p, seedIds)).length;
+    return rows.filter((p) => !hasJoin(p, seedIds, participationsByPlan)).length;
   }
   function meanPeople(rows: PlanRecord[]): number | null {
     if (rows.length === 0) return null;
-    const total = rows.reduce((sum, plan) => sum + goingCount(plan, true), 0);
+    const total = rows.reduce((sum, plan) => sum + goingCount(plan, true, participationsByPlan), 0);
     return round1(total / rows.length);
   }
 
@@ -692,7 +709,7 @@ export async function buildAdminDashboard(
     goingOn.get(part.planId)?.add(part.userId);
   }
   function attributedPlan(row: { planId?: string | null; userId: string; targetId: string; createdAt: string }): PlanRecord | null {
-    if (row.planId) return store.findPlanById(row.planId) ?? null;
+    if (row.planId) return planById.get(row.planId) ?? null;
     const created = Date.parse(row.createdAt);
     let best: PlanRecord | null = null;
     let bestEnd = -Infinity;
@@ -745,12 +762,12 @@ export async function buildAdminDashboard(
       date: plan.date.slice(0, 10),
       peopleAdded: addsByPlan.get(plan.id)?.targets.size ?? 0,
     }));
-  const joined = posted.filter((p) => hasJoin(p, seedIds));
+  const joined = posted.filter((p) => hasJoin(p, seedIds, participationsByPlan));
   const completedPosted = posted.filter((p) => outcomeOf(p) === "yes");
   const zeroJoins = zeroJoinCount(posted);
   let shortNotice = 0;
   for (const plan of posted) {
-    if (hasJoin(plan, seedIds) || plan.isFlexibleDate) continue;
+    if (hasJoin(plan, seedIds, participationsByPlan) || plan.isFlexibleDate) continue;
     const startAt = planStartTimestamp(plan);
     const created = Date.parse(plan.createdAt);
     if (Number.isFinite(startAt) && Number.isFinite(created) && startAt - created < 24 * 3600 * 1000 && startAt >= created) {
@@ -783,7 +800,7 @@ export async function buildAdminDashboard(
 
   function membersJoined(communityId: string): number {
     let count = 0;
-    for (const member of store.listCommunityMembers(communityId)) {
+    for (const member of membersByCommunity.get(communityId) ?? []) {
       if (member.status !== "active") continue;
       const day = dayKeyFromIso(member.joinedAt);
       if (!day || day < scope.from || day > scope.to) continue;
@@ -954,7 +971,7 @@ export async function buildAdminDashboard(
             thumb: f.thumb,
             note: f.note!.trim(),
             createdAt: f.createdAt,
-            planTitle: store.findPlanById(f.planId)?.title || "Removed plan",
+            planTitle: planById.get(f.planId)?.title || "Removed plan",
           })),
       },
       users: realUsers
@@ -1030,8 +1047,14 @@ function communityActivityIndex(
     const communityId = convoByCommunity.get(message.conversationId);
     if (communityId) bump(communityId, message.createdAt, message.senderId);
   }
+  const membersByCommunity = new Map<string, ReturnType<typeof store.listAllCommunityMembers>>();
+  for (const member of store.listAllCommunityMembers()) {
+    const list = membersByCommunity.get(member.communityId);
+    if (list) list.push(member);
+    else membersByCommunity.set(member.communityId, [member]);
+  }
   for (const community of store.listCommunities()) {
-    for (const member of store.listCommunityMembers(community.id)) {
+    for (const member of membersByCommunity.get(community.id) ?? []) {
       if (bounds?.userOk && !bounds.userOk(member.userId)) continue;
       bump(community.id, member.joinedAt, member.userId);
     }
@@ -1123,8 +1146,14 @@ function buildHealth(input: {
   const memberships = new Map<string, { communityId: string; joinedAt: string }[]>();
   let communityMembers = 0;
   let multi = 0;
+  const membersByCommunity = new Map<string, ReturnType<typeof store.listAllCommunityMembers>>();
+  for (const member of store.listAllCommunityMembers()) {
+    const list = membersByCommunity.get(member.communityId);
+    if (list) list.push(member);
+    else membersByCommunity.set(member.communityId, [member]);
+  }
   for (const community of approved) {
-    for (const member of store.listCommunityMembers(community.id)) {
+    for (const member of membersByCommunity.get(community.id) ?? []) {
       if (member.status !== "active" || !input.userOk(member.userId)) continue;
       const joinedDay = dayKeyFromIso(member.joinedAt);
       if (!joinedDay || joinedDay < input.from || joinedDay > input.today) continue;
@@ -1140,13 +1169,14 @@ function buildHealth(input: {
 
   const joiners = new Set<string>();
   const outsiders = new Set<string>();
+  const planById = new Map(store.listPlans().map((plan) => [plan.id, plan]));
   for (const part of store.listAllParticipations()) {
     if (!input.userOk(part.userId)) continue;
     if (part.state !== "going" && part.state !== "interested") continue;
     const when = part.createdAt ?? part.updatedAt;
     const whenDay = dayKeyFromIso(when);
     if (!whenDay || whenDay < input.from || whenDay > input.today) continue;
-    const plan = store.findPlanById(part.planId);
+    const plan = planById.get(part.planId);
     if (!plan?.communityId || plan.cancelledAt) continue;
     if (input.communityId && plan.communityId !== input.communityId) continue;
     if (input.neighborhoodId && plan.neighborhoodId !== input.neighborhoodId) continue;
@@ -1483,6 +1513,21 @@ export function buildGodView(requested?: Partial<AdminDashboardView> | null) {
   const scope = resolveAdminDashboardView(requested, dayKey(new Date()));
   const hoods = store.listNeighborhoods();
   const hoodById = new Map(hoods.map((h) => [h.id, h]));
+  const users = store.listUsers();
+  const userById = new Map(users.map((user) => [user.id, user]));
+  const plansAll = store.listPlans();
+  const planById = new Map(plansAll.map((plan) => [plan.id, plan]));
+  const communityMemberIds = scope.communityId
+    ? new Set(
+        store.listCommunityMembers(scope.communityId)
+          .filter((row) => {
+            if (row.status !== "active") return false;
+            const day = dayKeyFromIso(row.joinedAt);
+            return !!day && day >= ADMIN_DATA_START && day <= scope.to;
+          })
+          .map((row) => row.userId),
+      )
+    : null;
   const people: {
     id: string;
     name: string;
@@ -1493,19 +1538,12 @@ export function buildGodView(requested?: Partial<AdminDashboardView> | null) {
     seed: boolean;
   }[] = [];
 
-  for (const user of store.listUsers()) {
+  for (const user of users) {
     if (!scope.includeSeed && user.accountSource === "seed") continue;
     const created = dayKeyFromIso(user.createdAt);
     if (!created || created < scope.from || created > scope.to) continue;
     if (scope.neighborhoodId && !userInNeighborhood(user, scope.neighborhoodId)) continue;
-    if (scope.communityId) {
-      const member = store.listCommunityMembers(scope.communityId).some((row) => {
-        if (row.userId !== user.id || row.status !== "active") return false;
-        const day = dayKeyFromIso(row.joinedAt);
-        return !!day && day >= ADMIN_DATA_START && day <= scope.to;
-      });
-      if (!member) continue;
-    }
+    if (communityMemberIds && !communityMemberIds.has(user.id)) continue;
     const hoodId = user.neighborhoodIds?.[0] ?? user.neighborhoodId;
     const hood = hoodId ? hoodById.get(hoodId) : undefined;
     const precise = typeof user.locationLat === "number" && typeof user.locationLng === "number";
@@ -1533,11 +1571,10 @@ export function buildGodView(requested?: Partial<AdminDashboardView> | null) {
   }
 
   const today = scope.today;
-  const plans = store
-    .listPlans()
+  const plans = plansAll
     .filter((plan) => {
       if (plan.cancelledAt) return false;
-      if (!scope.includeSeed && store.findUserById(plan.creatorId)?.accountSource === "seed") return false;
+      if (!scope.includeSeed && userById.get(plan.creatorId)?.accountSource === "seed") return false;
       if (scope.communityId && plan.communityId !== scope.communityId) return false;
       if (scope.neighborhoodId && plan.neighborhoodId !== scope.neighborhoodId) return false;
       const created = dayKeyFromIso(plan.createdAt);
@@ -1569,7 +1606,7 @@ export function buildGodView(requested?: Partial<AdminDashboardView> | null) {
     if (Number.isNaN(d.getTime())) return;
     matrix[d.getUTCDay()]![d.getUTCHours()]! += 1;
   };
-  for (const user of store.listUsers()) {
+  for (const user of users) {
     if (!scope.includeSeed && user.accountSource === "seed") continue;
     if (scope.neighborhoodId && !userInNeighborhood(user, scope.neighborhoodId)) continue;
     bump(user.createdAt);
@@ -1581,16 +1618,16 @@ export function buildGodView(requested?: Partial<AdminDashboardView> | null) {
   for (const message of store.listAllMessages()) {
     if (message.kind !== "user") continue;
     if (communityConvoIds && !communityConvoIds.has(message.conversationId)) continue;
-    if (!scope.includeSeed && store.findUserById(message.senderId)?.accountSource === "seed") continue;
+    if (!scope.includeSeed && userById.get(message.senderId)?.accountSource === "seed") continue;
     if (scope.neighborhoodId) {
-      const sender = store.findUserById(message.senderId);
+      const sender = userById.get(message.senderId);
       if (!sender || !userInNeighborhood(sender, scope.neighborhoodId)) continue;
     }
     bump(message.createdAt);
   }
   for (const part of store.listAllParticipations()) {
-    if (!scope.includeSeed && store.findUserById(part.userId)?.accountSource === "seed") continue;
-    const plan = store.findPlanById(part.planId);
+    if (!scope.includeSeed && userById.get(part.userId)?.accountSource === "seed") continue;
+    const plan = planById.get(part.planId);
     if (scope.communityId && plan?.communityId !== scope.communityId) continue;
     if (scope.neighborhoodId && plan?.neighborhoodId !== scope.neighborhoodId) continue;
     bump(part.updatedAt);
