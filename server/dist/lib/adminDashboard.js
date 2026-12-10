@@ -5,7 +5,7 @@
 import twilio from "twilio";
 import { isMongoConnected } from "./db.js";
 import { planPoint } from "./geo.js";
-import { planStartTimestamp } from "./planTime.js";
+import { planEndTimestamp, planHasEnded, planStartTimestamp, weekdayHourInPlanZone } from "./planTime.js";
 import { LogModel } from "../models/index.js";
 import { store } from "../store.js";
 import { AGE_RANGE_LABELS } from "../types/shared.js";
@@ -205,15 +205,15 @@ function usersOnDays(activity, days) {
     }
     return ids;
 }
-function goingCount(plan, hostCounts) {
-    const rows = store.listParticipationsForPlan(plan.id).filter((p) => p.state === "going");
+function goingCount(plan, hostCounts, byPlan) {
+    const rows = (byPlan.get(plan.id) ?? []).filter((p) => p.state === "going");
     const ids = new Set(rows.map((p) => p.userId));
     if (hostCounts && !ids.has(plan.creatorId))
         ids.add(plan.creatorId);
     return ids.size;
 }
-function hasJoin(plan, seedIds) {
-    return store.listParticipationsForPlan(plan.id).some((p) => p.userId !== plan.creatorId &&
+function hasJoin(plan, seedIds, byPlan) {
+    return (byPlan.get(plan.id) ?? []).some((p) => p.userId !== plan.creatorId &&
         !seedIds.has(p.userId) &&
         (p.state === "going" || p.state === "interested"));
 }
@@ -223,19 +223,80 @@ function payloadField(payload, key) {
     const value = payload[key];
     return typeof value === "string" && value ? value : null;
 }
-async function loadLogs(sinceIso) {
+/**
+ * Activity only needs these events. plan_viewed is one row per plan open, so it is
+ * aggregated to unique New York day + user instead of shipped to the server in full.
+ * `untilIso` bounds the high-volume events; happened outcomes stay through now because
+ * a host can answer after the selected range ends.
+ */
+async function loadLogs(sinceIso, untilIso) {
     if (isMongoConnected()) {
         try {
-            const rows = await LogModel.find({ createdAt: { $gte: sinceIso } })
-                .select({ event: 1, payload: 1, createdAt: 1, _id: 0 })
-                .lean();
-            return rows.map((r) => ({ event: r.event, payload: r.payload, createdAt: r.createdAt }));
+            const outcomeSince = addDays(ADMIN_DATA_START, -1) + "T00:00:00.000Z";
+            const [rows, views] = await Promise.all([
+                LogModel.find({
+                    $or: [
+                        { event: "plan_happened_outcome", createdAt: { $gte: outcomeSince } },
+                        {
+                            event: { $in: ["participation_changed", "plan_approved"] },
+                            createdAt: { $gte: sinceIso, $lte: untilIso },
+                        },
+                    ],
+                })
+                    .select({ event: 1, payload: 1, createdAt: 1, _id: 0 })
+                    .lean()
+                    .maxTimeMS(8000),
+                LogModel.aggregate([
+                    { $match: { event: "plan_viewed", createdAt: { $gte: sinceIso, $lte: untilIso } } },
+                    {
+                        $group: {
+                            _id: {
+                                day: {
+                                    $dateToString: {
+                                        format: "%Y-%m-%d",
+                                        date: { $toDate: "$createdAt" },
+                                        timezone: TZ,
+                                    },
+                                },
+                                userId: "$payload.userId",
+                            },
+                        },
+                    },
+                ]).option({ maxTimeMS: 8000 }),
+            ]);
+            const viewLogs = [];
+            for (const row of views) {
+                const day = row._id?.day;
+                const userId = row._id?.userId;
+                if (!day || typeof userId !== "string" || !userId)
+                    continue;
+                // 17:00 UTC is afternoon in New York year-round, so dayKey stays on `day`.
+                viewLogs.push({ event: "plan_viewed", payload: { userId }, createdAt: `${day}T17:00:00.000Z` });
+            }
+            return [
+                ...rows.map((r) => ({ event: r.event, payload: r.payload, createdAt: r.createdAt })),
+                ...viewLogs,
+            ];
         }
         catch (err) {
             console.error("[adminDashboard] log read failed", err);
         }
     }
-    return store.listLogsRecent(2000).filter((r) => r.createdAt >= sinceIso);
+    return store.listLogsRecent(2000).filter((r) => r.createdAt >= sinceIso && r.createdAt <= untilIso);
+}
+const TWILIO_CACHE_MS = 10 * 60 * 1000;
+let twilioCache = null;
+let twilioFlight = null;
+function twilioPlaceholder(windowDays) {
+    const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
+    const token = process.env.TWILIO_AUTH_TOKEN?.trim();
+    return {
+        connected: Boolean(sid && token),
+        messages: null,
+        priceUsd: null,
+        windowDays,
+        error: sid && token ? "Twilio usage is still loading" : null,
+    };
 }
 async function twilioSms(windowDays) {
     const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
@@ -266,6 +327,40 @@ async function twilioSms(windowDays) {
         return { connected: true, messages: null, priceUsd: null, windowDays, error: message };
     }
 }
+function startTwilio(windowDays) {
+    if (twilioCache && twilioCache.key === windowDays && Date.now() - twilioCache.at < TWILIO_CACHE_MS) {
+        return Promise.resolve(twilioCache.value);
+    }
+    if (twilioFlight?.key === windowDays)
+        return twilioFlight.promise;
+    const promise = twilioSms(windowDays).then((value) => {
+        twilioCache = { key: windowDays, at: Date.now(), value };
+        return value;
+    });
+    twilioFlight = { key: windowDays, promise };
+    void promise.finally(() => {
+        if (twilioFlight?.promise === promise)
+            twilioFlight = null;
+    });
+    return promise;
+}
+/** Twilio is a side card. Give it whatever is left of `budgetMs`, then keep going. */
+function twilioWithin(pending, startedAt, budgetMs, windowDays) {
+    if (twilioCache && twilioCache.key === windowDays && Date.now() - twilioCache.at < TWILIO_CACHE_MS) {
+        return Promise.resolve(twilioCache.value);
+    }
+    const left = Math.max(0, budgetMs - (Date.now() - startedAt));
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(twilioPlaceholder(windowDays)), left);
+        pending.then((next) => {
+            clearTimeout(timer);
+            resolve(next);
+        }, () => {
+            clearTimeout(timer);
+            resolve(twilioPlaceholder(windowDays));
+        });
+    });
+}
 export async function buildAdminDashboard(viewerId, requested, saved = null) {
     const started = Date.now();
     const now = new Date();
@@ -277,6 +372,23 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
     const prevDays = scope.prevDays;
     const dauDays = scope.rangeDays;
     const users = await listAllUsers();
+    const participationsByPlan = new Map();
+    for (const pa of store.listAllParticipations()) {
+        const list = participationsByPlan.get(pa.planId);
+        if (list)
+            list.push(pa);
+        else
+            participationsByPlan.set(pa.planId, [pa]);
+    }
+    const membersByCommunity = new Map();
+    for (const member of store.listAllCommunityMembers()) {
+        const list = membersByCommunity.get(member.communityId);
+        const row = { userId: member.userId, status: member.status, joinedAt: member.joinedAt };
+        if (list)
+            list.push(row);
+        else
+            membersByCommunity.set(member.communityId, [row]);
+    }
     const allSeedIds = new Set(users.filter((u) => isSeed(u)).map((u) => u.id));
     const seedIds = scope.includeSeed ? new Set() : allSeedIds;
     const userById = new Map(users.map((u) => [u.id, u]));
@@ -326,7 +438,9 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
         const day = dayKeyFromIso(iso);
         return !!day && day >= minDay && day <= scope.to;
     }
-    const plans = store.listPlans().filter((plan) => {
+    const allPlans = store.listPlans();
+    const planById = new Map(allPlans.map((plan) => [plan.id, plan]));
+    const plans = allPlans.filter((plan) => {
         if (!scope.includeSeed && allSeedIds.has(plan.creatorId))
             return false;
         if (scope.communityId && plan.communityId !== scope.communityId)
@@ -368,7 +482,7 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
             return false;
         if (!scope.communityId && !scope.neighborhoodId)
             return true;
-        const plan = store.findPlanById(row.planId);
+        const plan = planById.get(row.planId);
         if (!plan)
             return false;
         if (scope.communityId && plan.communityId !== scope.communityId)
@@ -399,11 +513,26 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
         note(reply.createdAt, reply.authorId);
     for (const row of feedback)
         note(row.createdAt, row.fromUserId);
-    const logSince = addDays(ADMIN_DATA_START, -1) + "T00:00:00.000Z";
-    const logs = await loadLogs(logSince);
+    const logSinceDay = prevDays[0] ?? scope.from;
+    const logSince = addDays(logSinceDay, -1) + "T00:00:00.000Z";
+    // End of the selected New York day, in UTC, for both EST and EDT.
+    const logUntil = addDays(scope.to, 1) + "T06:00:00.000Z";
+    const twilioDays = Math.max(1, weekDays.length);
+    const twilioPending = startTwilio(twilioDays);
+    const logs = await loadLogs(logSince, logUntil);
     const interestPairs = new Set();
     const convertedPairs = new Set();
+    const happenedLog = new Map();
     for (const log of logs) {
+        if (log.event === "plan_happened_outcome") {
+            const planId = payloadField(log.payload, "planId");
+            const outcome = payloadField(log.payload, "outcome");
+            if (planId && (outcome === "yes" || outcome === "no" || outcome === "rescheduled")) {
+                const prev = happenedLog.get(planId);
+                if (!prev || log.createdAt >= prev.at)
+                    happenedLog.set(planId, { outcome, at: log.createdAt });
+            }
+        }
         const day = dayKeyFromIso(log.createdAt);
         if (!day || day < ADMIN_DATA_START || day > scope.to)
             continue;
@@ -444,20 +573,32 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
         const end = days[days.length - 1];
         return livePlans.filter((p) => inRange(dayKeyFromIso(p.createdAt), start, end));
     }
+    function outcomeOf(plan) {
+        const stored = plan.happenedOutcome === "yes" || plan.happenedOutcome === "no" || plan.happenedOutcome === "rescheduled"
+            ? plan.happenedOutcome
+            : null;
+        const logged = happenedLog.get(plan.id);
+        if (stored && logged) {
+            if (plan.happenedAt && plan.happenedAt < logged.at)
+                return logged.outcome;
+            return stored;
+        }
+        return stored ?? logged?.outcome ?? null;
+    }
     function completedOn(days) {
         if (days.length === 0)
             return [];
         const start = days[0];
         const end = days[days.length - 1];
-        return livePlans.filter((p) => p.happenedOutcome === "yes" && inRange(p.date.slice(0, 10), start, end));
+        return livePlans.filter((p) => outcomeOf(p) === "yes" && inRange(p.date.slice(0, 10), start, end));
     }
     function zeroJoinCount(rows) {
-        return rows.filter((p) => !hasJoin(p, seedIds)).length;
+        return rows.filter((p) => !hasJoin(p, seedIds, participationsByPlan)).length;
     }
     function meanPeople(rows) {
         if (rows.length === 0)
             return null;
-        const total = rows.reduce((sum, plan) => sum + goingCount(plan, true), 0);
+        const total = rows.reduce((sum, plan) => sum + goingCount(plan, true, participationsByPlan), 0);
         return round1(total / rows.length);
     }
     const hasPrev = prevDays.length > 0;
@@ -465,12 +606,102 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
     const prevPosted = postedOn(prevDays);
     const completed = completedOn(weekDays);
     const prevCompleted = completedOn(prevDays);
-    const joined = posted.filter((p) => hasJoin(p, seedIds));
-    const completedPosted = posted.filter((p) => p.happenedOutcome === "yes");
+    const endedInRange = livePlans.filter((plan) => {
+        if (plan.isFlexibleDate || plan.isThisWeek)
+            return false;
+        if (plan.date.startsWith("2099"))
+            return false;
+        if (!inRange(plan.date.slice(0, 10), weekStart, weekEnd))
+            return false;
+        return planHasEnded(plan, now);
+    });
+    const happened = {
+        yes: completed.length,
+        no: endedInRange.filter((plan) => outcomeOf(plan) === "no").length,
+        rescheduled: endedInRange.filter((plan) => outcomeOf(plan) === "rescheduled").length,
+        unanswered: endedInRange.filter((plan) => !outcomeOf(plan)).length,
+    };
+    const networkAdds = store.listAllRelationships().filter((row) => {
+        if (row.kind !== "network" || row.source !== "post_plan_modal")
+            return false;
+        if (!actorOk(row.userId))
+            return false;
+        if (memberIds && !memberIds.has(row.userId))
+            return false;
+        return inRange(dayKeyFromIso(row.createdAt), weekStart, weekEnd);
+    });
+    const goingOn = new Map();
+    for (const plan of livePlans) {
+        const ids = new Set([plan.creatorId]);
+        for (const part of participationsByPlan.get(plan.id) ?? []) {
+            if (part.state === "going")
+                ids.add(part.userId);
+        }
+        goingOn.set(plan.id, ids);
+    }
+    function attributedPlan(row) {
+        if (row.planId)
+            return store.findPlanById(row.planId) ?? null;
+        const created = Date.parse(row.createdAt);
+        let best = null;
+        let bestEnd = -Infinity;
+        for (const plan of livePlans) {
+            const members = goingOn.get(plan.id);
+            if (!members?.has(row.userId) || !members.has(row.targetId))
+                continue;
+            const end = planEndTimestamp(plan);
+            if (!Number.isFinite(end) || end > created + 60 * 60 * 1000)
+                continue;
+            if (end >= bestEnd) {
+                best = plan;
+                bestEnd = end;
+            }
+        }
+        return best;
+    }
+    const addedTargets = new Set();
+    const addsByPlan = new Map();
+    for (const row of networkAdds) {
+        addedTargets.add(row.targetId);
+        const plan = attributedPlan(row);
+        const date = plan?.date.slice(0, 10) || dayKeyFromIso(row.createdAt) || "";
+        const key = plan?.id ?? `day:${date}`;
+        let bucket = addsByPlan.get(key);
+        if (!bucket) {
+            bucket = { planId: plan?.id ?? null, planTitle: plan?.title ?? null, date, targets: new Set() };
+            addsByPlan.set(key, bucket);
+        }
+        bucket.targets.add(row.targetId);
+    }
+    const networkRows = [...addsByPlan.values()]
+        .map((bucket) => ({
+        planId: bucket.planId,
+        planTitle: bucket.planTitle,
+        date: bucket.date,
+        people: bucket.targets.size,
+    }))
+        .filter((row) => isDay(row.date))
+        .sort((a, b) => b.date.localeCompare(a.date) || (a.planTitle ?? "").localeCompare(b.planTitle ?? ""));
+    const networkAfterPlan = {
+        people: new Set(networkAdds.map((row) => row.userId)).size,
+        adds: networkAdds.length,
+        added: addedTargets.size,
+        rows: networkRows,
+    };
+    const happenedPlans = [...completed]
+        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
+        .map((plan) => ({
+        id: plan.id,
+        title: plan.title,
+        date: plan.date.slice(0, 10),
+        peopleAdded: addsByPlan.get(plan.id)?.targets.size ?? 0,
+    }));
+    const joined = posted.filter((p) => hasJoin(p, seedIds, participationsByPlan));
+    const completedPosted = posted.filter((p) => outcomeOf(p) === "yes");
     const zeroJoins = zeroJoinCount(posted);
     let shortNotice = 0;
     for (const plan of posted) {
-        if (hasJoin(plan, seedIds) || plan.isFlexibleDate)
+        if (hasJoin(plan, seedIds, participationsByPlan) || plan.isFlexibleDate)
             continue;
         const startAt = planStartTimestamp(plan);
         const created = Date.parse(plan.createdAt);
@@ -503,7 +734,7 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
         .sort()[0] ?? null;
     function membersJoined(communityId) {
         let count = 0;
-        for (const member of store.listCommunityMembers(communityId)) {
+        for (const member of membersByCommunity.get(communityId) ?? []) {
             if (member.status !== "active")
                 continue;
             const day = dayKeyFromIso(member.joinedAt);
@@ -564,13 +795,7 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
     });
     const acquisition = buildAcquisition({ realUsers, hoodName, activity, userById, from: scope.from, to: scope.to });
     const communityRows = buildCommunityRows(weekStart, weekEnd, rangePlans, rangePosts, communityActivity, scope.communityId, membersJoined, scope.includeSeed);
-    const twilioDays = Math.max(1, weekDays.length);
-    const twilioUsage = await Promise.race([
-        twilioSms(twilioDays),
-        new Promise((resolve) => {
-            setTimeout(() => resolve({ connected: true, messages: null, priceUsd: null, windowDays: twilioDays, error: "Timed out reading Twilio usage" }), 4000);
-        }),
-    ]);
+    const twilioUsage = await twilioWithin(twilioPending, started, 1200, twilioDays);
     const viewer = viewerId ? await findUserById(viewerId) : null;
     const viewerHood = viewer?.neighborhoodId ? hoodName.get(viewer.neighborhoodId) ?? null : null;
     return {
@@ -608,6 +833,9 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
             weekNumber: firstSignup ? Math.max(1, Math.floor((Date.parse(weekEnd) - Date.parse(firstSignup)) / (7 * 86400000)) + 1) : null,
             sinceLabel: firstSignup ? `since first signup ${prettyDay(firstSignup)}` : null,
             plansCompleted: deltaOf(completed.length, hasPrev ? prevCompleted.length : null, completedSpark),
+            happened,
+            happenedPlans,
+            networkAfterPlan,
             avgPeople: deltaOf(meanPeople(completed), hasPrev ? meanPeople(prevCompleted) : null, peopleSpark),
             zeroJoins: deltaOf(zeroJoins, hasPrev ? zeroJoinCount(prevPosted) : null, zeroSpark),
             wau: deltaOf(wau, prevWau, wauSpark),
@@ -647,7 +875,7 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
                     thumb: f.thumb,
                     note: f.note.trim(),
                     createdAt: f.createdAt,
-                    planTitle: store.findPlanById(f.planId)?.title || "Removed plan",
+                    planTitle: planById.get(f.planId)?.title || "Removed plan",
                 })),
             },
             users: realUsers
@@ -725,8 +953,16 @@ function communityActivityIndex(communityIds, posts, plans, conversations, messa
         if (communityId)
             bump(communityId, message.createdAt, message.senderId);
     }
+    const membersByCommunity = new Map();
+    for (const member of store.listAllCommunityMembers()) {
+        const list = membersByCommunity.get(member.communityId);
+        if (list)
+            list.push(member);
+        else
+            membersByCommunity.set(member.communityId, [member]);
+    }
     for (const community of store.listCommunities()) {
-        for (const member of store.listCommunityMembers(community.id)) {
+        for (const member of membersByCommunity.get(community.id) ?? []) {
             if (bounds?.userOk && !bounds.userOk(member.userId))
                 continue;
             bump(community.id, member.joinedAt, member.userId);
@@ -801,8 +1037,16 @@ function buildHealth(input) {
     const memberships = new Map();
     let communityMembers = 0;
     let multi = 0;
+    const membersByCommunity = new Map();
+    for (const member of store.listAllCommunityMembers()) {
+        const list = membersByCommunity.get(member.communityId);
+        if (list)
+            list.push(member);
+        else
+            membersByCommunity.set(member.communityId, [member]);
+    }
     for (const community of approved) {
-        for (const member of store.listCommunityMembers(community.id)) {
+        for (const member of membersByCommunity.get(community.id) ?? []) {
             if (member.status !== "active" || !input.userOk(member.userId))
                 continue;
             const joinedDay = dayKeyFromIso(member.joinedAt);
@@ -820,6 +1064,7 @@ function buildHealth(input) {
     }
     const joiners = new Set();
     const outsiders = new Set();
+    const planById = new Map(store.listPlans().map((plan) => [plan.id, plan]));
     for (const part of store.listAllParticipations()) {
         if (!input.userOk(part.userId))
             continue;
@@ -829,7 +1074,7 @@ function buildHealth(input) {
         const whenDay = dayKeyFromIso(when);
         if (!whenDay || whenDay < input.from || whenDay > input.today)
             continue;
-        const plan = store.findPlanById(part.planId);
+        const plan = planById.get(part.planId);
         if (!plan?.communityId || plan.cancelledAt)
             continue;
         if (input.communityId && plan.communityId !== input.communityId)
@@ -913,11 +1158,38 @@ function buildAcquisition(input) {
     ];
     const ageCounts = new Map(ageOrder.map((a) => [a.id, 0]));
     const hoodCounts = new Map();
+    const sourceCounts = new Map();
+    const heardCounts = new Map();
+    const mobileIds = new Set(store
+        .listAllDevices()
+        .filter((device) => device.platform === "ios" || device.platform === "android")
+        .map((device) => device.userId));
+    const joined = { web: 0, app: 0, webThenApp: 0, unknown: 0 };
     for (const user of input.realUsers) {
         const age = user.ageRange ?? "unset";
         ageCounts.set(age, (ageCounts.get(age) ?? 0) + 1);
         const hood = (user.neighborhoodId && input.hoodName.get(user.neighborhoodId)) || "Other";
         hoodCounts.set(hood, (hoodCounts.get(hood) ?? 0) + 1);
+        const source = user.signupSource?.label?.trim() || "Not tracked yet";
+        sourceCounts.set(source, (sourceCounts.get(source) ?? 0) + 1);
+        const heard = user.heardAbout?.trim();
+        if (heard)
+            heardCounts.set(heard, (heardCounts.get(heard) ?? 0) + 1);
+        if (user.signupPlatform === "web") {
+            joined.web += 1;
+            if (user.mobileOpenedAt || mobileIds.has(user.id))
+                joined.webThenApp += 1;
+        }
+        else if (user.signupPlatform === "ios" || user.signupPlatform === "android") {
+            joined.app += 1;
+        }
+        else {
+            joined.unknown += 1;
+        }
+    }
+    for (const label of ["Facebook", "Landing", "SMS or iMessage"]) {
+        if (!sourceCounts.has(label))
+            sourceCounts.set(label, 0);
     }
     const codes = store.listAllInviteCodes()
         .filter((c) => {
@@ -968,6 +1240,19 @@ function buildAcquisition(input) {
             .sort((a, b) => b.count - a.count)
             .slice(0, 8),
         signupCount: input.realUsers.length,
+        sources: [...sourceCounts.entries()]
+            .map(([label, count]) => ({ label, count }))
+            .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
+        joined,
+        pixels: {
+            meta: /^[0-9]{5,20}$/.test(process.env.META_PIXEL_ID?.trim() || "1549893153826243"),
+            google: /^G-[A-Z0-9]+$/i.test(process.env.GA_MEASUREMENT_ID?.trim() ?? ""),
+            tiktok: /^[A-Za-z0-9]{10,40}$/.test(process.env.TIKTOK_PIXEL_ID?.trim() ?? ""),
+            capi: Boolean(process.env.META_CAPI_ACCESS_TOKEN?.trim()),
+        },
+        heardAbout: [...heardCounts.entries()]
+            .map(([label, count]) => ({ label, count }))
+            .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
         waitlist: {
             available: false,
             reason: "Waitlist emails live in a Google Form and aren't stored on accounts, so this rate can't be calculated yet.",
@@ -1116,8 +1401,22 @@ export function buildGodView(requested) {
     const scope = resolveAdminDashboardView(requested, dayKey(new Date()));
     const hoods = store.listNeighborhoods();
     const hoodById = new Map(hoods.map((h) => [h.id, h]));
+    const users = store.listUsers();
+    const userById = new Map(users.map((user) => [user.id, user]));
+    const plansAll = store.listPlans();
+    const planById = new Map(plansAll.map((plan) => [plan.id, plan]));
+    const communityMemberIds = scope.communityId
+        ? new Set(store.listCommunityMembers(scope.communityId)
+            .filter((row) => {
+            if (row.status !== "active")
+                return false;
+            const day = dayKeyFromIso(row.joinedAt);
+            return !!day && day >= ADMIN_DATA_START && day <= scope.to;
+        })
+            .map((row) => row.userId))
+        : null;
     const people = [];
-    for (const user of store.listUsers()) {
+    for (const user of users) {
         if (!scope.includeSeed && user.accountSource === "seed")
             continue;
         const created = dayKeyFromIso(user.createdAt);
@@ -1125,16 +1424,8 @@ export function buildGodView(requested) {
             continue;
         if (scope.neighborhoodId && !userInNeighborhood(user, scope.neighborhoodId))
             continue;
-        if (scope.communityId) {
-            const member = store.listCommunityMembers(scope.communityId).some((row) => {
-                if (row.userId !== user.id || row.status !== "active")
-                    return false;
-                const day = dayKeyFromIso(row.joinedAt);
-                return !!day && day >= ADMIN_DATA_START && day <= scope.to;
-            });
-            if (!member)
-                continue;
-        }
+        if (communityMemberIds && !communityMemberIds.has(user.id))
+            continue;
         const hoodId = user.neighborhoodIds?.[0] ?? user.neighborhoodId;
         const hood = hoodId ? hoodById.get(hoodId) : undefined;
         const precise = typeof user.locationLat === "number" && typeof user.locationLng === "number";
@@ -1163,12 +1454,11 @@ export function buildGodView(requested) {
         });
     }
     const today = scope.today;
-    const plans = store
-        .listPlans()
+    const plans = plansAll
         .filter((plan) => {
         if (plan.cancelledAt)
             return false;
-        if (!scope.includeSeed && store.findUserById(plan.creatorId)?.accountSource === "seed")
+        if (!scope.includeSeed && userById.get(plan.creatorId)?.accountSource === "seed")
             return false;
         if (scope.communityId && plan.communityId !== scope.communityId)
             return false;
@@ -1201,12 +1491,12 @@ export function buildGodView(requested) {
         const day = dayKeyFromIso(iso);
         if (!day || day < scope.from || day > scope.to)
             return;
-        const d = new Date(iso);
-        if (Number.isNaN(d.getTime()))
+        const slot = weekdayHourInPlanZone(iso);
+        if (!slot)
             return;
-        matrix[d.getUTCDay()][d.getUTCHours()] += 1;
+        matrix[slot.weekday][slot.hour] += 1;
     };
-    for (const user of store.listUsers()) {
+    for (const user of users) {
         if (!scope.includeSeed && user.accountSource === "seed")
             continue;
         if (scope.neighborhoodId && !userInNeighborhood(user, scope.neighborhoodId))
@@ -1223,19 +1513,19 @@ export function buildGodView(requested) {
             continue;
         if (communityConvoIds && !communityConvoIds.has(message.conversationId))
             continue;
-        if (!scope.includeSeed && store.findUserById(message.senderId)?.accountSource === "seed")
+        if (!scope.includeSeed && userById.get(message.senderId)?.accountSource === "seed")
             continue;
         if (scope.neighborhoodId) {
-            const sender = store.findUserById(message.senderId);
+            const sender = userById.get(message.senderId);
             if (!sender || !userInNeighborhood(sender, scope.neighborhoodId))
                 continue;
         }
         bump(message.createdAt);
     }
     for (const part of store.listAllParticipations()) {
-        if (!scope.includeSeed && store.findUserById(part.userId)?.accountSource === "seed")
+        if (!scope.includeSeed && userById.get(part.userId)?.accountSource === "seed")
             continue;
-        const plan = store.findPlanById(part.planId);
+        const plan = planById.get(part.planId);
         if (scope.communityId && plan?.communityId !== scope.communityId)
             continue;
         if (scope.neighborhoodId && plan?.neighborhoodId !== scope.neighborhoodId)
@@ -1270,7 +1560,7 @@ export function buildGodView(requested) {
         heatmap: {
             matrix,
             max: Math.max(1, ...matrix.flat()),
-            label: `UTC · ${prettyRange(scope.from, scope.to)}. Activity before Oct 1 is left out.`,
+            label: `New York time · ${prettyRange(scope.from, scope.to)}. Activity before Oct 1 is left out.`,
         },
     };
 }

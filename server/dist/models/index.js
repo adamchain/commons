@@ -61,10 +61,13 @@ const PlanSchema = new Schema({
     lockedAt: { type: String, default: null },
     cancelledAt: { type: String, default: null },
     upForGrabsAt: { type: String, default: null },
+    happenedOutcome: { type: String, enum: ["yes", "no", "rescheduled", null], default: null },
+    happenedAt: { type: String, default: null },
     chatEnabled: { type: Boolean, default: true },
     chatKeptAt: { type: String, default: null },
     audienceUserIds: { type: [String], default: undefined },
     flyerDataUrl: { type: String },
+    flyerAttachmentDataUrl: { type: String },
     flyerLinkUrl: { type: String },
     flyerLinkPreview: {
         title: { type: String },
@@ -193,6 +196,8 @@ const LogSchema = new Schema({
 }, { collection: "logs" });
 LogSchema.index({ id: 1 }, { unique: true });
 LogSchema.index({ createdAt: -1 });
+// Dashboard reads a few event types over a date window. plan_viewed is the bulk of this collection.
+LogSchema.index({ event: 1, createdAt: 1 });
 export const LogModel = compile("Log", LogSchema);
 const ReportSchema = new Schema({
     id: { type: String, required: true },

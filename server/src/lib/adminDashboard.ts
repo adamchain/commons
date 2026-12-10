@@ -430,21 +430,87 @@ function payloadField(payload: unknown, key: string): string | null {
   return typeof value === "string" && value ? value : null;
 }
 
-async function loadLogs(sinceIso: string): Promise<{ event: string; payload: unknown; createdAt: string }[]> {
+type DashLog = { event: string; payload: unknown; createdAt: string };
+
+/**
+ * Activity only needs these events. plan_viewed is one row per plan open, so it is
+ * aggregated to unique New York day + user instead of shipped to the server in full.
+ * `untilIso` bounds the high-volume events; happened outcomes stay through now because
+ * a host can answer after the selected range ends.
+ */
+async function loadLogs(sinceIso: string, untilIso: string): Promise<DashLog[]> {
   if (isMongoConnected()) {
     try {
-      const rows = await LogModel.find({ createdAt: { $gte: sinceIso } })
-        .select({ event: 1, payload: 1, createdAt: 1, _id: 0 })
-        .lean();
-      return rows.map((r) => ({ event: r.event, payload: r.payload, createdAt: r.createdAt }));
+      const outcomeSince = addDays(ADMIN_DATA_START, -1) + "T00:00:00.000Z";
+      const [rows, views] = await Promise.all([
+        LogModel.find({
+          $or: [
+            { event: "plan_happened_outcome", createdAt: { $gte: outcomeSince } },
+            {
+              event: { $in: ["participation_changed", "plan_approved"] },
+              createdAt: { $gte: sinceIso, $lte: untilIso },
+            },
+          ],
+        })
+          .select({ event: 1, payload: 1, createdAt: 1, _id: 0 })
+          .lean()
+          .maxTimeMS(8000),
+        LogModel.aggregate<{ _id: { day: string; userId: string } }>([
+          { $match: { event: "plan_viewed", createdAt: { $gte: sinceIso, $lte: untilIso } } },
+          {
+            $group: {
+              _id: {
+                day: {
+                  $dateToString: {
+                    format: "%Y-%m-%d",
+                    date: { $toDate: "$createdAt" },
+                    timezone: TZ,
+                  },
+                },
+                userId: "$payload.userId",
+              },
+            },
+          },
+        ]).option({ maxTimeMS: 8000 }),
+      ]);
+      const viewLogs: DashLog[] = [];
+      for (const row of views) {
+        const day = row._id?.day;
+        const userId = row._id?.userId;
+        if (!day || typeof userId !== "string" || !userId) continue;
+        // 17:00 UTC is afternoon in New York year-round, so dayKey stays on `day`.
+        viewLogs.push({ event: "plan_viewed", payload: { userId }, createdAt: `${day}T17:00:00.000Z` });
+      }
+      return [
+        ...rows.map((r) => ({ event: r.event, payload: r.payload, createdAt: r.createdAt })),
+        ...viewLogs,
+      ];
     } catch (err) {
       console.error("[adminDashboard] log read failed", err);
     }
   }
-  return store.listLogsRecent(2000).filter((r) => r.createdAt >= sinceIso);
+  return store.listLogsRecent(2000).filter((r) => r.createdAt >= sinceIso && r.createdAt <= untilIso);
 }
 
-async function twilioSms(windowDays: number): Promise<AdminDashboard["operations"]["system"]["twilio"]> {
+type TwilioUsage = AdminDashboard["operations"]["system"]["twilio"];
+
+const TWILIO_CACHE_MS = 10 * 60 * 1000;
+let twilioCache: { key: number; at: number; value: TwilioUsage } | null = null;
+let twilioFlight: { key: number; promise: Promise<TwilioUsage> } | null = null;
+
+function twilioPlaceholder(windowDays: number): TwilioUsage {
+  const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
+  const token = process.env.TWILIO_AUTH_TOKEN?.trim();
+  return {
+    connected: Boolean(sid && token),
+    messages: null,
+    priceUsd: null,
+    windowDays,
+    error: sid && token ? "Twilio usage is still loading" : null,
+  };
+}
+
+async function twilioSms(windowDays: number): Promise<TwilioUsage> {
   const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
   const token = process.env.TWILIO_AUTH_TOKEN?.trim();
   if (!sid || !token) {
@@ -471,6 +537,43 @@ async function twilioSms(windowDays: number): Promise<AdminDashboard["operations
     const message = err instanceof Error ? err.message : "Twilio usage request failed";
     return { connected: true, messages: null, priceUsd: null, windowDays, error: message };
   }
+}
+
+function startTwilio(windowDays: number): Promise<TwilioUsage> {
+  if (twilioCache && twilioCache.key === windowDays && Date.now() - twilioCache.at < TWILIO_CACHE_MS) {
+    return Promise.resolve(twilioCache.value);
+  }
+  if (twilioFlight?.key === windowDays) return twilioFlight.promise;
+  const promise = twilioSms(windowDays).then((value) => {
+    twilioCache = { key: windowDays, at: Date.now(), value };
+    return value;
+  });
+  twilioFlight = { key: windowDays, promise };
+  void promise.finally(() => {
+    if (twilioFlight?.promise === promise) twilioFlight = null;
+  });
+  return promise;
+}
+
+/** Twilio is a side card. Give it whatever is left of `budgetMs`, then keep going. */
+function twilioWithin(pending: Promise<TwilioUsage>, startedAt: number, budgetMs: number, windowDays: number): Promise<TwilioUsage> {
+  if (twilioCache && twilioCache.key === windowDays && Date.now() - twilioCache.at < TWILIO_CACHE_MS) {
+    return Promise.resolve(twilioCache.value);
+  }
+  const left = Math.max(0, budgetMs - (Date.now() - startedAt));
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(twilioPlaceholder(windowDays)), left);
+    pending.then(
+      (next) => {
+        clearTimeout(timer);
+        resolve(next);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(twilioPlaceholder(windowDays));
+      },
+    );
+  });
 }
 
 export async function buildAdminDashboard(
@@ -607,8 +710,13 @@ export async function buildAdminDashboard(
   for (const reply of forumReplies) note(reply.createdAt, reply.authorId);
   for (const row of feedback) note(row.createdAt, row.fromUserId);
 
-  const logSince = addDays(ADMIN_DATA_START, -1) + "T00:00:00.000Z";
-  const logs = await loadLogs(logSince);
+  const logSinceDay = prevDays[0] ?? scope.from;
+  const logSince = addDays(logSinceDay, -1) + "T00:00:00.000Z";
+  // End of the selected New York day, in UTC, for both EST and EDT.
+  const logUntil = addDays(scope.to, 1) + "T06:00:00.000Z";
+  const twilioDays = Math.max(1, weekDays.length);
+  const twilioPending = startTwilio(twilioDays);
+  const logs = await loadLogs(logSince, logUntil);
   const interestPairs = new Set<string>();
   const convertedPairs = new Set<string>();
   const happenedLog = new Map<string, { outcome: "yes" | "no" | "rescheduled"; at: string }>();
@@ -703,13 +811,15 @@ export async function buildAdminDashboard(
     return inRange(dayKeyFromIso(row.createdAt), weekStart, weekEnd);
   });
   const goingOn = new Map<string, Set<string>>();
-  for (const plan of livePlans) goingOn.set(plan.id, new Set([plan.creatorId]));
-  for (const part of store.listAllParticipations()) {
-    if (part.state !== "going") continue;
-    goingOn.get(part.planId)?.add(part.userId);
+  for (const plan of livePlans) {
+    const ids = new Set<string>([plan.creatorId]);
+    for (const part of participationsByPlan.get(plan.id) ?? []) {
+      if (part.state === "going") ids.add(part.userId);
+    }
+    goingOn.set(plan.id, ids);
   }
   function attributedPlan(row: { planId?: string | null; userId: string; targetId: string; createdAt: string }): PlanRecord | null {
-    if (row.planId) return planById.get(row.planId) ?? null;
+    if (row.planId) return store.findPlanById(row.planId) ?? null;
     const created = Date.parse(row.createdAt);
     let best: PlanRecord | null = null;
     let bestEnd = -Infinity;
@@ -880,16 +990,7 @@ export async function buildAdminDashboard(
     membersJoined,
     scope.includeSeed,
   );
-  const twilioDays = Math.max(1, weekDays.length);
-  const twilioUsage = await Promise.race([
-    twilioSms(twilioDays),
-    new Promise<AdminDashboard["operations"]["system"]["twilio"]>((resolve) => {
-      setTimeout(
-        () => resolve({ connected: true, messages: null, priceUsd: null, windowDays: twilioDays, error: "Timed out reading Twilio usage" }),
-        4000,
-      );
-    }),
-  ]);
+  const twilioUsage = await twilioWithin(twilioPending, started, 1200, twilioDays);
 
   const viewer = viewerId ? await findUserById(viewerId) : null;
   const viewerHood = viewer?.neighborhoodId ? hoodName.get(viewer.neighborhoodId) ?? null : null;
