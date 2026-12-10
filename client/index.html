@@ -59,6 +59,7 @@
       (function () {
         var host = location.hostname;
         if (host !== "oncommons.co" && host !== "www.oncommons.co") return;
+        if (location.pathname === "/admin" || location.pathname.indexOf("/admin/") === 0) return;
         if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) return;
         !function(f,b,e,v,n,t,s)
         {if(f.fbq)return;n=f.fbq=function(){n.callMethod?

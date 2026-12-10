@@ -60,7 +60,11 @@ const HelpChatPage = lazy(() => import("./pages/HelpChat").then(m => ({ default:
 const PAGE_FALLBACK = <main className="app-shell app-shell--with-nav app-shell--with-topbar" />;
 
 function useWarmRoutes() {
+  const { pathname } = useLocation();
   useEffect(() => {
+    // Admin is its own screen. Preloading Feed, chat, and plan detail here
+    // downloads the rest of the app before the dashboard can paint.
+    if (pathname === "/admin" || pathname.startsWith("/admin/")) return;
     const warm = () => {
       void import("./pages/Feed");
       void import("./pages/Communities");
@@ -79,7 +83,7 @@ function useWarmRoutes() {
     };
     const id = window.setTimeout(warm, 0);
     return () => window.clearTimeout(id);
-  }, []);
+  }, [pathname]);
 }
 
 function Protected({
@@ -293,11 +297,12 @@ export default function App() {
   useAppUpdateNotice();
   useMobileOpenPing();
   useWarmRoutes();
-  useEffect(() => {
-    installSignupPixels();
-  }, []);
-  const { user } = useAuth();
   const { pathname } = useLocation();
+  useEffect(() => {
+    if (pathname === "/admin" || pathname.startsWith("/admin/")) return;
+    installSignupPixels();
+  }, [pathname]);
+  const { user } = useAuth();
   const pageRef = useRef<string | null>(null);
   useEffect(() => {
     if (pageRef.current === null) {
