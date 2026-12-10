@@ -492,6 +492,106 @@ async function loadLogs(sinceIso: string, untilIso: string): Promise<DashLog[]> 
   return store.listLogsRecent(2000).filter((r) => r.createdAt >= sinceIso && r.createdAt <= untilIso);
 }
 
+type LogSnapshot = {
+  ready: boolean;
+  events: DashLog[];
+  views: Map<string, Set<string>>;
+};
+
+let logSnapshot: LogSnapshot = { ready: false, events: [], views: new Map() };
+let logRefresh: Promise<void> | null = null;
+let logIndexEnsured = false;
+
+function rememberLog(entry: { event: string; payload: unknown; createdAt: string }): void {
+  if (!logSnapshot.ready) return;
+  if (entry.event === "plan_viewed") {
+    const day = dayKeyFromIso(entry.createdAt);
+    const userId = payloadField(entry.payload, "userId");
+    if (!day || !userId) return;
+    let users = logSnapshot.views.get(day);
+    if (!users) {
+      users = new Set();
+      logSnapshot.views.set(day, users);
+    }
+    users.add(userId);
+    return;
+  }
+  if (
+    entry.event === "plan_happened_outcome" ||
+    entry.event === "participation_changed" ||
+    entry.event === "plan_approved"
+  ) {
+    logSnapshot.events.push({ event: entry.event, payload: entry.payload, createdAt: entry.createdAt });
+  }
+}
+
+store.onLog(rememberLog);
+
+async function refreshLogSnapshot(): Promise<void> {
+  if (!isMongoConnected()) return;
+  if (!logIndexEnsured) {
+    logIndexEnsured = true;
+    try {
+      await LogModel.collection.createIndex({ event: 1, createdAt: 1 });
+    } catch (err) {
+      logIndexEnsured = false;
+      console.error("[adminDashboard] log index failed", err);
+    }
+  }
+  const started = Date.now();
+  const sinceIso = addDays(ADMIN_DATA_START, -1) + "T00:00:00.000Z";
+  const untilIso = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+  const loaded = await loadLogs(sinceIso, untilIso);
+  const views = new Map<string, Set<string>>();
+  const events: DashLog[] = [];
+  for (const log of loaded) {
+    if (log.event === "plan_viewed") {
+      const day = dayKeyFromIso(log.createdAt);
+      const userId = payloadField(log.payload, "userId");
+      if (!day || !userId) continue;
+      let users = views.get(day);
+      if (!users) {
+        users = new Set();
+        views.set(day, users);
+      }
+      users.add(userId);
+    } else {
+      events.push(log);
+    }
+  }
+  logSnapshot = { ready: true, events, views };
+  console.log(`[adminDashboard] cached ${events.length} log events and ${views.size} view-days in ${Date.now() - started}ms`);
+}
+
+function scheduleLogRefresh(): void {
+  if (logRefresh) return;
+  logRefresh = refreshLogSnapshot().finally(() => {
+    logRefresh = null;
+  });
+}
+
+/** Start the Mongo log scan at boot so the first dashboard open does not wait on it. */
+export function warmAdminDashboardLogs(): void {
+  scheduleLogRefresh();
+  const timer = setInterval(() => scheduleLogRefresh(), 3 * 60 * 1000);
+  timer.unref?.();
+}
+
+const DASH_CACHE_MS = 20_000;
+const dashCache = new Map<string, { at: number; data: AdminDashboard }>();
+
+function freshDashboard(data: AdminDashboard, started: number, now: Date): AdminDashboard {
+  return {
+    ...data,
+    generatedAt: now.toISOString(),
+    updatedLabel: `Updated today, ${now.toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" })}`,
+    operations: {
+      ...data.operations,
+      system: { ...data.operations.system, dashboardMs: Date.now() - started },
+    },
+  };
+}
+
 type TwilioUsage = AdminDashboard["operations"]["system"]["twilio"];
 
 const TWILIO_CACHE_MS = 10 * 60 * 1000;
@@ -555,25 +655,12 @@ function startTwilio(windowDays: number): Promise<TwilioUsage> {
   return promise;
 }
 
-/** Twilio is a side card. Give it whatever is left of `budgetMs`, then keep going. */
-function twilioWithin(pending: Promise<TwilioUsage>, startedAt: number, budgetMs: number, windowDays: number): Promise<TwilioUsage> {
+function twilioNow(windowDays: number): TwilioUsage {
+  void startTwilio(windowDays);
   if (twilioCache && twilioCache.key === windowDays && Date.now() - twilioCache.at < TWILIO_CACHE_MS) {
-    return Promise.resolve(twilioCache.value);
+    return twilioCache.value;
   }
-  const left = Math.max(0, budgetMs - (Date.now() - startedAt));
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(twilioPlaceholder(windowDays)), left);
-    pending.then(
-      (next) => {
-        clearTimeout(timer);
-        resolve(next);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(twilioPlaceholder(windowDays));
-      },
-    );
-  });
+  return twilioPlaceholder(windowDays);
 }
 
 export async function buildAdminDashboard(
@@ -585,6 +672,20 @@ export async function buildAdminDashboard(
   const now = new Date();
   const today = dayKey(now);
   const scope = resolveAdminDashboardView(requested, today);
+  const dashKey = JSON.stringify({
+    viewerId: viewerId ?? "",
+    from: scope.from,
+    to: scope.to,
+    communityId: scope.communityId,
+    neighborhoodId: scope.neighborhoodId,
+    includeSeed: scope.includeSeed,
+    preset: scope.preset,
+    saved,
+  });
+  const cachedDash = dashCache.get(dashKey);
+  if (logSnapshot.ready && cachedDash && Date.now() - cachedDash.at < DASH_CACHE_MS) {
+    return freshDashboard(cachedDash.data, started, now);
+  }
   const weekStart = scope.from;
   const weekEnd = scope.to;
   const weekDays = scope.rangeDays;
@@ -715,8 +816,20 @@ export async function buildAdminDashboard(
   // End of the selected New York day, in UTC, for both EST and EDT.
   const logUntil = addDays(scope.to, 1) + "T06:00:00.000Z";
   const twilioDays = Math.max(1, weekDays.length);
-  const twilioPending = startTwilio(twilioDays);
-  const logs = await loadLogs(logSince, logUntil);
+  // The plan-view scan takes seconds. It runs at boot and every few minutes;
+  // this request uses the copy already in memory.
+  scheduleLogRefresh();
+  if (logSnapshot.ready) {
+    for (const [day, users] of logSnapshot.views) {
+      if (day < logSinceDay || day > scope.to) continue;
+      const iso = `${day}T17:00:00.000Z`;
+      for (const userId of users) note(iso, userId);
+    }
+  }
+  const logs = (logSnapshot.ready ? logSnapshot.events : store.listLogsRecent(2000)).filter((row) => {
+    if (row.event === "plan_happened_outcome") return true;
+    return row.createdAt >= logSince && row.createdAt <= logUntil;
+  });
   const interestPairs = new Set<string>();
   const convertedPairs = new Set<string>();
   const happenedLog = new Map<string, { outcome: "yes" | "no" | "rescheduled"; at: string }>();
@@ -990,12 +1103,12 @@ export async function buildAdminDashboard(
     membersJoined,
     scope.includeSeed,
   );
-  const twilioUsage = await twilioWithin(twilioPending, started, 1200, twilioDays);
+  const twilioUsage = twilioNow(twilioDays);
 
   const viewer = viewerId ? await findUserById(viewerId) : null;
   const viewerHood = viewer?.neighborhoodId ? hoodName.get(viewer.neighborhoodId) ?? null : null;
 
-  return {
+  const data: AdminDashboard = {
     generatedAt: now.toISOString(),
     updatedLabel: `Updated today, ${now.toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" })}`,
     seedExcluded: scope.includeSeed ? 0 : allSeedIds.size,
@@ -1107,6 +1220,14 @@ export async function buildAdminDashboard(
       },
     },
   };
+  if (logSnapshot.ready) {
+    dashCache.set(dashKey, { at: Date.now(), data });
+    if (dashCache.size > 12) {
+      const oldest = [...dashCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+      if (oldest) dashCache.delete(oldest[0]);
+    }
+  }
+  return data;
 }
 
 function communityActivityIndex(

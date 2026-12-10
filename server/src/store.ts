@@ -748,8 +748,8 @@ export interface ForumPostLikeRecord {
  * A registered push-notification device token. Keyed unique on `token` — a
  * given installation belongs to whichever account most recently registered
  * it (re-registering under a new account reassigns `userId`, it doesn't
- * duplicate the row). `platform` gates which provider (APNs today; FCM would
- * key off "android") a token gets sent through.
+ * duplicate the row). `platform` gates the provider: APNs for "ios", FCM for
+ * "android".
  */
 export interface DeviceRecord {
   id: string;
@@ -896,6 +896,7 @@ function load(): Snapshot {
 }
 
 let snapshot: Snapshot = load();
+let logHook: ((entry: { event: string; payload: unknown; createdAt: string }) => void) | null = null;
 
 // O(1) indexes — rebuilt on load and maintained on every write.
 let userIndex = new Map<string, UserRecord>();
@@ -2236,6 +2237,9 @@ export const store = {
   // (legacy `comments` collection removed)
 
   // Logs
+  onLog(hook: (entry: { event: string; payload: unknown; createdAt: string }) => void): void {
+    logHook = hook;
+  },
   log(event: string, payload: unknown): void {
     const entry: LogRecord = {
       id: randomUUID(),
@@ -2246,6 +2250,7 @@ export const store = {
     snapshot.logs.push(entry);
     persist();
     mongoMirror.upsertLog(entry);
+    logHook?.({ event, payload, createdAt: entry.createdAt });
   },
 
   // Invite codes

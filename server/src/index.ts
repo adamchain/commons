@@ -6,6 +6,7 @@ import cors from "cors";
 import express from "express";
 import { connectMongo } from "./lib/db.js";
 import { hydrateSnapshotFromMongo } from "./hydrate.js";
+import { warmAdminDashboardLogs } from "./lib/adminDashboard.js";
 import { warmCoverCatalog } from "./lib/coverCatalog.js";
 import { adminAuthRouter } from "./routes/adminAuth.js";
 import { adminRouter } from "./routes/admin.js";
@@ -266,6 +267,7 @@ async function bootstrap(): Promise<void> {
   // container start. If Mongo isn't connected (no MONGODB_URI), the snapshot
   // keeps whatever it loaded from data.json (local dev).
   await hydrateSnapshotFromMongo();
+  warmAdminDashboardLogs();
   removeCommunitySubAccounts();
   // Idempotent — fills any missing InterestTag forum rows after hydrate (or
   // when Mongo is offline and the snapshot came from data.json).

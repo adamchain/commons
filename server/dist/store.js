@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFile } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { isMongoConnected } from "./lib/db.js";
 import { mongoMirror } from "./mongoMirror.js";
 import { normalizeCommunityCategory, parseCommunityCategories } from "./types/shared.js";
 export const HELP_TICKET_SECTIONS = ["general", "plans", "communities", "messages", "profile", "feed"];
@@ -126,6 +127,7 @@ function load() {
     }
 }
 let snapshot = load();
+let logHook = null;
 // O(1) indexes — rebuilt on load and maintained on every write.
 let userIndex = new Map();
 let messagesByConvIndex = new Map();
@@ -147,9 +149,50 @@ function rebuildIndexes() {
     }
 }
 rebuildIndexes();
-function persist() {
+let persistDirty = false;
+let persistTimer = null;
+let persistWriting = false;
+function writeSnapshotToDisk() {
     mkdirSync(dirname(DATA_PATH), { recursive: true });
-    writeFileSync(DATA_PATH, JSON.stringify(snapshot, null, 2));
+    persistWriting = true;
+    const payload = JSON.stringify(snapshot);
+    writeFile(DATA_PATH, payload, (err) => {
+        persistWriting = false;
+        if (err) {
+            persistDirty = true;
+            console.error("[store] persist failed", err.message);
+        }
+        if (persistDirty)
+            persist();
+    });
+}
+/**
+ * Disk backup of the in-memory snapshot. Pretty-printing the whole store
+ * (chat images as data URLs) on every message blocked the Node process for
+ * tens of seconds in large group chats — the HTTP send sat there until the
+ * write finished, so the bubble never appeared until a refresh.
+ *
+ * Production already mirrors each row to Mongo; delay that backup. Local
+ * data.json-only mode still writes, just coalesced onto the next tick.
+ */
+function persist() {
+    persistDirty = true;
+    if (persistTimer != null || persistWriting)
+        return;
+    persistTimer = setTimeout(() => {
+        persistTimer = null;
+        if (!persistDirty || persistWriting)
+            return;
+        persistDirty = false;
+        try {
+            writeSnapshotToDisk();
+        }
+        catch (err) {
+            persistDirty = true;
+            persistWriting = false;
+            console.error("[store] persist failed", err instanceof Error ? err.message : err);
+        }
+    }, isMongoConnected() ? 4000 : 200);
 }
 export const store = {
     /**
@@ -641,6 +684,9 @@ export const store = {
         if ("flyerDataUrl" in patch && patch.flyerDataUrl === undefined) {
             delete plan.flyerDataUrl;
         }
+        if ("flyerAttachmentDataUrl" in patch && patch.flyerAttachmentDataUrl === undefined) {
+            delete plan.flyerAttachmentDataUrl;
+        }
         persist();
         mongoMirror.upsertPlan(plan);
         return plan;
@@ -948,6 +994,34 @@ export const store = {
         mongoMirror.upsertConversation(conv);
         return conv;
     },
+    /**
+     * Network group chat — a group thread not tied to any plan or community,
+     * started from Messages between people in the creator's network.
+     */
+    listNetworkGroups(userId) {
+        return snapshot.conversations.filter((c) => c.type === "group" &&
+            c.planId === "" &&
+            !c.communityId &&
+            c.participantIds.includes(userId));
+    },
+    createNetworkGroup(ownerId, memberIds, name) {
+        const now = new Date().toISOString();
+        const participantIds = Array.from(new Set([ownerId, ...memberIds]));
+        const conv = {
+            id: randomUUID(),
+            planId: "",
+            type: "group",
+            participantIds,
+            createdAt: now,
+            lastMessageAt: now,
+            ownerId,
+            ...(name ? { name } : {}),
+        };
+        snapshot.conversations.push(conv);
+        persist();
+        mongoMirror.upsertConversation(conv);
+        return conv;
+    },
     /** Hide or reveal a network DM for one participant. The thread stays intact. */
     setDmHiddenFrom(convId, userId, hidden) {
         const conv = snapshot.conversations.find((c) => c.id === convId);
@@ -1021,6 +1095,21 @@ export const store = {
     },
     listMessagesForConversation(conversationId) {
         return [...(messagesByConvIndex.get(conversationId) ?? [])];
+    },
+    peekLastMessage(conversationId) {
+        return messagesByConvIndex.get(conversationId)?.at(-1);
+    },
+    conversationHasNonSystem(conversationId) {
+        return Boolean(messagesByConvIndex.get(conversationId)?.some((m) => m.kind !== "system"));
+    },
+    countHumanUnread(conversationId, userId) {
+        let n = 0;
+        for (const m of messagesByConvIndex.get(conversationId) ?? []) {
+            if (m.kind === "system" || m.senderId === userId || m.readBy.includes(userId))
+                continue;
+            n++;
+        }
+        return n;
     },
     /** Opening a thread marks every message read so the inbox badge can drop. */
     markConversationRead(conversationId, userId) {
@@ -1338,6 +1427,9 @@ export const store = {
     // Comments — kept as messages on the group conversation in v2
     // (legacy `comments` collection removed)
     // Logs
+    onLog(hook) {
+        logHook = hook;
+    },
     log(event, payload) {
         const entry = {
             id: randomUUID(),
@@ -1348,6 +1440,7 @@ export const store = {
         snapshot.logs.push(entry);
         persist();
         mongoMirror.upsertLog(entry);
+        logHook?.({ event, payload, createdAt: entry.createdAt });
     },
     // Invite codes
     listInviteCodesForOwner(ownerUserId) {
@@ -1415,6 +1508,7 @@ export const store = {
             kind: input.kind,
             source: input.source ?? "other",
             role: input.kind === "community" ? (input.role ?? "member") : null,
+            planId: input.kind === "network" ? (input.planId ?? null) : null,
             createdAt: new Date().toISOString(),
         };
         snapshot.relationships.push(row);
@@ -1496,6 +1590,17 @@ export const store = {
         if (count > 0)
             persist();
         return count;
+    },
+    deleteNotificationsByKind(userId, kind) {
+        const doomed = snapshot.notifications.filter((n) => n.userId === userId && n.kind === kind);
+        if (doomed.length === 0)
+            return 0;
+        const ids = new Set(doomed.map((n) => n.id));
+        snapshot.notifications = snapshot.notifications.filter((n) => !ids.has(n.id));
+        persist();
+        for (const row of doomed)
+            mongoMirror.deleteNotification(row.id);
+        return doomed.length;
     },
     deleteNotification(userId, notificationId) {
         const before = snapshot.notifications.length;
@@ -1662,19 +1767,25 @@ export const store = {
         return community;
     },
     /**
-     * Hand organizer to an active member. Demotes the previous organizer's
-     * membership to `member` (caller removes it separately when leaving).
+     * Hand organizer to an active member. Any other row still marked
+     * `organizer` is demoted — a stale role was hiding that person from the
+     * transfer picker. When `departingUserId` is set (the organizer leaving
+     * as part of the handoff), that membership is removed instead of demoted
+     * so a follow-up role write can't recreate them.
      */
-    transferCommunityOrganizer(communityId, newOrganizerId) {
+    transferCommunityOrganizer(communityId, newOrganizerId, opts) {
         const community = snapshot.communities.find((c) => c.id === communityId);
         if (!community)
             return undefined;
-        const previousOrganizerId = community.organizerId;
-        if (previousOrganizerId === newOrganizerId)
+        if (community.organizerId === newOrganizerId)
             return community;
         community.organizerId = newOrganizerId;
-        mongoMirror.upsertCommunity(community);
-        const incoming = this.findCommunityMembership(communityId, newOrganizerId);
+        mongoMirror.patchCommunity(community.id, { organizerId: newOrganizerId });
+        const departingUserId = opts?.departingUserId;
+        const incoming = snapshot.communityMembers.find((m) => m.communityId === communityId &&
+            m.userId === newOrganizerId &&
+            (m.status === "active" || m.status == null)) ??
+            snapshot.communityMembers.find((m) => m.communityId === communityId && m.userId === newOrganizerId);
         if (incoming) {
             incoming.role = "organizer";
             incoming.status = "active";
@@ -1688,12 +1799,23 @@ export const store = {
                 status: "active",
             });
         }
-        const outgoing = this.findCommunityMembership(communityId, previousOrganizerId);
-        if (outgoing && outgoing.userId !== newOrganizerId) {
-            outgoing.role = "member";
-            mongoMirror.upsertCommunityMember(outgoing);
+        for (const row of snapshot.communityMembers) {
+            if (row.communityId !== communityId || row.userId === newOrganizerId)
+                continue;
+            if (departingUserId && row.userId === departingUserId)
+                continue;
+            if (row.role !== "organizer")
+                continue;
+            row.role = "member";
+            mongoMirror.upsertCommunityMember(row);
         }
         persist();
+        if (departingUserId && departingUserId !== newOrganizerId) {
+            this.removeCommunityMembership(communityId, departingUserId);
+        }
+        else {
+            this.recountCommunityMembers(communityId);
+        }
         return community;
     },
     /**
@@ -1745,7 +1867,7 @@ export const store = {
         return snapshot.communityMembers.filter((m) => m.communityId === communityId);
     },
     listActiveCommunityMembers(communityId) {
-        return snapshot.communityMembers.filter((m) => m.communityId === communityId && m.status === "active");
+        return snapshot.communityMembers.filter((m) => m.communityId === communityId && (m.status === "active" || m.status == null));
     },
     listPendingCommunityMembers(communityId) {
         return snapshot.communityMembers
@@ -1797,6 +1919,9 @@ export const store = {
     listCommunityMembershipsForUser(userId) {
         return snapshot.communityMembers.filter((m) => m.userId === userId);
     },
+    listAllCommunityMembers() {
+        return [...snapshot.communityMembers];
+    },
     findCommunityMembership(communityId, userId) {
         return snapshot.communityMembers.find((m) => m.communityId === communityId && m.userId === userId);
     },
@@ -1805,7 +1930,7 @@ export const store = {
         const community = snapshot.communities.find((c) => c.id === communityId);
         if (!community)
             return;
-        community.memberCount = snapshot.communityMembers.filter((m) => m.communityId === communityId && m.status === "active").length;
+        community.memberCount = snapshot.communityMembers.filter((m) => m.communityId === communityId && (m.status === "active" || m.status == null)).length;
         mongoMirror.upsertCommunity(community);
     },
     upsertCommunityMembership(input) {
