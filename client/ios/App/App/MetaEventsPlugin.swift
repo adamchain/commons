@@ -34,14 +34,15 @@ enum MetaAppEvents {
 
     static func logCompleteRegistration(eventId: String?) {
         guard isConfigured else { return }
-        let params: [AppEvents.ParameterName: Any] = [
-            AppEvents.ParameterName.registrationMethod: "phone",
+        var params: [AppEvents.ParameterName: Any] = [
+            .registrationMethod: "phone",
         ]
+        // FBSDK 19 has no logEvent(_:parameters:eventId:). Meta matches this
+        // app event to the Conversions API call by the event_id parameter.
         if let eventId, !eventId.isEmpty {
-            AppEvents.shared.logEvent(.completedRegistration, parameters: params, eventId: eventId)
-        } else {
-            AppEvents.shared.logEvent(.completedRegistration, parameters: params)
+            params[AppEvents.ParameterName(rawValue: "event_id")] = eventId
         }
+        AppEvents.shared.logEvent(.completedRegistration, parameters: params)
     }
 }
 
