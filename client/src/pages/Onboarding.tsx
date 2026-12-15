@@ -77,6 +77,8 @@ interface OnboardingNavState {
   phoneNumber?: string;
   authMode?: "verify" | "dev";
   smsConfigured?: boolean;
+  communityCode?: string;
+  heardPrefill?: string;
 }
 
 export function OnboardingPage() {
@@ -89,6 +91,11 @@ export function OnboardingPage() {
   const redirectTo = safePostAuthPath(
     nav?.redirect && nav.redirect.startsWith("/") ? nav.redirect : "/",
   );
+  const searchParams = new URLSearchParams(location.search);
+  const communityCode = (nav?.communityCode || searchParams.get("code") || "").trim();
+  const heardPrefill =
+    nav?.heardPrefill || (/gather/i.test(communityCode) ? "Gather" : "");
+  const [finishPath, setFinishPath] = useState(redirectTo);
   const [phoneNumber, setPhoneNumber] = useState(nav?.phoneNumber ?? "");
   const [countryCode, setCountryCode] = useState("1");
   /** E.164 number the code was actually sent to. The field stays the national number. */
@@ -491,10 +498,10 @@ export function OnboardingPage() {
     return (
       <HearAboutStep
         me={user}
-        onSave={async (heardAbout, invitedByName) => {
+        initialHeard={heardPrefill}
+        onSave={async (heardAbout) => {
           await patchMe({
             heardAbout,
-            invitedByName,
             signupSurveyAnswered: true,
           });
           setStep("legal");
@@ -530,6 +537,19 @@ export function OnboardingPage() {
             }),
           });
           trackSignup(eventId);
+          let next = redirectTo;
+          if (communityCode) {
+            try {
+              const redeemed = await api<{ communityId?: string | null }>("/api/auth/redeem-code", {
+                method: "POST",
+                body: JSON.stringify({ code: communityCode }),
+              });
+              if (redeemed.communityId) next = `/communities/${redeemed.communityId}`;
+            } catch {
+              /* A bad code shouldn't block the rest of signup. */
+            }
+          }
+          setFinishPath(next);
           // Set the step BEFORE refreshUser resolves so the completion guard
           // above sees "welcome" and doesn't redirect out from under it.
           const uid = user?.id;
@@ -538,7 +558,7 @@ export function OnboardingPage() {
             await refreshUser();
           } else {
             await refreshUser();
-            navigate(redirectTo, { replace: true });
+            navigate(next, { replace: true });
           }
         }}
       />
@@ -549,10 +569,10 @@ export function OnboardingPage() {
     return (
       <WelcomeStep
         user={user}
-        redirectTo={redirectTo}
+        redirectTo={finishPath}
         onContinue={() => {
           markWelcomeSeen(user.id);
-          navigate(redirectTo, { replace: true });
+          navigate(finishPath, { replace: true });
         }}
       />
     );
@@ -1288,6 +1308,8 @@ const HEAR_OPTIONS = [
   "TikTok",
   "Facebook",
   "A friend",
+  "An event",
+  "Gather",
   "A plan or community link",
   "Google",
   "Other",
@@ -1295,28 +1317,30 @@ const HEAR_OPTIONS = [
 
 function HearAboutStep({
   me,
+  initialHeard,
   onSave,
   onBack,
 }: {
   me: MeDTO | null;
-  onSave: (heardAbout: string, invitedByName: string) => Promise<void>;
+  initialHeard?: string;
+  onSave: (heardAbout: string) => Promise<void>;
   onBack?: () => void;
 }) {
-  const [heard, setHeard] = useState(me?.heardAbout ?? "");
+  const [heard, setHeard] = useState(me?.heardAbout || initialHeard || "");
   const [other, setOther] = useState(() =>
     me?.heardAbout && !HEAR_OPTIONS.includes(me.heardAbout as (typeof HEAR_OPTIONS)[number])
       ? me.heardAbout
       : "",
   );
-  const [invitedBy, setInvitedBy] = useState(me?.invitedByName ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pickedOther = heard === "Other" || (heard !== "" && !HEAR_OPTIONS.includes(heard as (typeof HEAR_OPTIONS)[number]));
+  const heardValue = heard === "Other" ? other.trim() : heard.trim();
 
   return (
     <OnboardingShell
       title="How did you hear about COMMONS?"
-      subtitle="Optional. It helps us see what's working."
+      subtitle="Required. It helps us see what's working."
       onBack={onBack}
     >
       <div className="hear-options">
@@ -1348,29 +1372,20 @@ function HearAboutStep({
           onChange={(e) => setOther(e.target.value)}
         />
       )}
-      <label className="hear-invite">
-        <span>Who invited you?</span>
-        <input
-          className="onboarding-input"
-          type="text"
-          maxLength={80}
-          autoComplete="off"
-          placeholder="A first name is enough"
-          value={invitedBy}
-          onChange={(e) => setInvitedBy(e.target.value)}
-        />
-      </label>
       {error && <div className="onboarding-error">{error}</div>}
       <button
         type="button"
         className="btn-primary btn-block"
-        disabled={busy}
+        disabled={busy || !heardValue}
         onClick={async () => {
+          if (!heardValue) {
+            setError("Pick how you heard about Commons");
+            return;
+          }
           setBusy(true);
           setError(null);
-          const heardAbout = heard === "Other" ? other.trim() || "Other" : heard.trim();
           try {
-            await onSave(heardAbout, invitedBy.trim());
+            await onSave(heardValue);
           } catch (e) {
             setError(formatError(e));
             setBusy(false);

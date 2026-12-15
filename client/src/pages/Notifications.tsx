@@ -28,6 +28,7 @@ import {
   Download,
 } from "lucide-react";
 import { api } from "../api/http";
+import { MetPeoplePrompt } from "../components/MetPeoplePrompt";
 import { storeUrlForDevice } from "../lib/appStore";
 import { Avatar } from "../components/Avatar";
 import { EmptyCard } from "../components/ui";
@@ -302,6 +303,9 @@ function NotifRow({
           <div className="notif-row-title">{item.body}</div>
         )}
         {isGrabs && <span className="notif-row-cta">Take over hosting</span>}
+        {item.kind === "didThisHappen" && item.planId && <DidHappenActions planId={item.planId} />}
+        {item.kind === "planStillOn" && item.planId && <StillOnActions planId={item.planId} />}
+        {item.kind === "planHandoff" && <span className="notif-row-cta">Post it yourself</span>}
         {storeHref && <span className="notif-row-cta">Update</span>}
         {isNetworkAdd && item.profileUserId && (
           <NetworkRespond userId={item.profileUserId} resolution={item.resolution} />
@@ -394,6 +398,8 @@ function hrefFor(n: NotificationDTO): string | null {
     return `/communities/${n.communityId}`;
   }
   // A join or interested ping on a community plan still opens the plan.
+  if (n.kind === "planHandoff" && n.planId) return `/plans/new?fromPlanId=${n.planId}`;
+  if (n.kind === "didThisHappen" || n.kind === "planStillOn") return null;
   if (n.planId) return `/plans/${n.planId}`;
   if (n.communityId) return `/communities/${n.communityId}`;
   return null;
@@ -505,6 +511,70 @@ function NetworkRespond({
   );
 }
 
+function DidHappenActions({ planId }: { planId: string }) {
+  const [answer, setAnswer] = useState<"yes" | "no" | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function choose(outcome: "yes" | "no") {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api(`/api/plans/${planId}/happened-outcome`, {
+        method: "POST",
+        body: JSON.stringify({ outcome }),
+      });
+      setAnswer(outcome);
+    } catch {
+      setBusy(false);
+    }
+  }
+
+  if (answer === "no") return <span className="notif-row-cta notif-row-cta--done">Marked as no</span>;
+  if (answer === "yes") return <MetPeoplePrompt planId={planId} />;
+  return (
+    <span className="notif-row-actions" onClick={(e) => e.preventDefault()}>
+      <button type="button" className="notif-row-cta notif-row-accept" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("yes"); }}>
+        Yes
+      </button>
+      <button type="button" className="notif-row-cta notif-row-decline" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("no"); }}>
+        No
+      </button>
+    </span>
+  );
+}
+
+function StillOnActions({ planId }: { planId: string }) {
+  const [answer, setAnswer] = useState<"yes" | "no" | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function choose(next: "yes" | "no") {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api(`/api/plans/${planId}/still-on`, {
+        method: "POST",
+        body: JSON.stringify({ answer: next }),
+      });
+      setAnswer(next);
+    } catch {
+      setBusy(false);
+    }
+  }
+
+  if (answer === "yes") return <span className="notif-row-cta notif-row-cta--done">Still on</span>;
+  if (answer === "no") return <span className="notif-row-cta notif-row-cta--done">It's off the feed. Anyone in it can post it.</span>;
+  return (
+    <span className="notif-row-actions">
+      <button type="button" className="notif-row-cta notif-row-accept" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("yes"); }}>
+        Still on
+      </button>
+      <button type="button" className="notif-row-cta notif-row-decline" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("no"); }}>
+        No
+      </button>
+    </span>
+  );
+}
+
 function iconFor(kind: NotificationKind): ReactNode {
   const props = { size: 18 as const, strokeWidth: 1.7 as const, color: "var(--ink)" };
   switch (kind) {
@@ -520,7 +590,12 @@ function iconFor(kind: NotificationKind): ReactNode {
     case "planFullInterested":
       return <Calendar {...props} />;
     case "didThisHappen":
+    case "planStillOn":
       return <CheckCircle2 {...props} />;
+    case "planHandoff":
+      return <Hand {...props} />;
+    case "interestMatch":
+      return <Lightbulb {...props} />;
     case "planSpotReopen":
       return <Unlock {...props} />;
     case "newGroupChatMessage":

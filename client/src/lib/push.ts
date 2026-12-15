@@ -85,6 +85,21 @@ function ensurePushActionListener(): Promise<void> {
     // got pushes.
     listenersPromise = Promise.all([
       PushNotifications.addListener("pushNotificationActionPerformed", (action) => {
+        const data = action.notification.data as Record<string, string> | undefined;
+        const planId = data?.planId;
+        if ((action.actionId === "HAPPENED_YES" || action.actionId === "HAPPENED_NO") && planId) {
+          const outcome = action.actionId === "HAPPENED_YES" ? "yes" : "no";
+          const path = outcome === "yes" ? `/plans/${planId}?met=1` : `/plans/${planId}`;
+          void api(`/api/plans/${planId}/happened-outcome`, {
+            method: "POST",
+            body: JSON.stringify({ outcome }),
+          })
+            .catch(() => undefined)
+            .finally(() => {
+              window.dispatchEvent(new CustomEvent("commons:push-open", { detail: { path } }));
+            });
+          return;
+        }
         const path = pathForPushData(action.notification.data);
         if (path) {
           window.dispatchEvent(new CustomEvent("commons:push-open", { detail: { path } }));

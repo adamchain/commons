@@ -6318,6 +6318,44 @@ a.sheet-link {
 }
 .public-event-emoji { margin-right: 4px; }
 .public-event-meta { font-size: var(--text-body); color: var(--text); margin-top: 4px; }
+.public-event-open {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  background: transparent;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.16));
+  border-radius: var(--r-control);
+  padding: 12px 16px;
+  font: inherit;
+  font-weight: 650;
+  color: var(--text);
+  cursor: pointer;
+}
+.met-people { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.met-people-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.feed-when {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 0 12px 4px;
+  scrollbar-width: none;
+}
+.feed-when::-webkit-scrollbar { display: none; }
+.feed-when button {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  background: transparent;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+}
+.feed-when button.is-active {
+  background: var(--ink, #1c1917);
+  color: #fff;
+  border-color: transparent;
+}
 .public-event-host { font-size: var(--text-body); color: var(--text-muted); margin-top: 8px; }
 .public-event-attendance {
   display: inline-flex;

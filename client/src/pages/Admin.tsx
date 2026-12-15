@@ -696,6 +696,7 @@ type AdminPlanRow = {
   interestedCount: number;
   capacity: number | null;
   cancelled: boolean;
+  feedPinned?: boolean;
   communityId: string | null;
   communityName: string | null;
 };
@@ -806,6 +807,7 @@ export function PostsManager() {
               >
                 <div style={{ minWidth: 0 }}>
                   <strong>{p.title}</strong>
+                  {p.feedPinned ? <span style={{ fontSize: 12, opacity: 0.7 }}> · pinned</span> : null}
                   {p.cancelled ? <span style={{ fontSize: 12, opacity: 0.7 }}> · cancelled</span> : null}
                   <div style={{ fontSize: 13, opacity: 0.75 }}>
                     {new Date(p.date).toLocaleDateString()} · {p.creatorName}
@@ -816,6 +818,18 @@ export function PostsManager() {
                     {p.capacity ? ` · cap ${p.capacity}` : ""}
                   </div>
                 </div>
+                <button
+                  type="button"
+                  className="admin-btn"
+                  onClick={() => {
+                    void api(`/api/admin/plans/${p.id}/pin`, {
+                      method: "POST",
+                      body: JSON.stringify({ pinned: !p.feedPinned }),
+                    }).then(() => load());
+                  }}
+                >
+                  {p.feedPinned ? "Unpin" : "Pin to feed"}
+                </button>
                 <button type="button" className="admin-btn" onClick={() => setSelectedId(p.id)}>
                   Manage
                 </button>

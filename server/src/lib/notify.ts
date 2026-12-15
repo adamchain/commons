@@ -58,6 +58,9 @@ const PREF_KEY: Record<NotificationKind, keyof NotificationPrefs> = {
   helpReply: "someoneJoinedYourPlan",
   // Version notice. Delivered even when plan reminders are off.
   appUpdate: "planTomorrow",
+  planStillOn: "lookingForRecovery",
+  planHandoff: "lookingForRecovery",
+  interestMatch: "weeklyFridayDigest",
 };
 
 export async function emit(input: {
@@ -110,7 +113,12 @@ export async function emit(input: {
     if (input.communityId) data.communityId = input.communityId;
     if (input.profileUserId) data.profileUserId = input.profileUserId;
     // Fire-and-forget — a push failure should never fail the in-app write.
-    void sendPushToUser(input.userId, { title: "Commons", body: input.body, data }).catch((err) => {
+    void sendPushToUser(input.userId, {
+      title: "Commons",
+      body: input.body,
+      data,
+      category: input.kind === "didThisHappen" ? "DID_HAPPEN" : undefined,
+    }).catch((err) => {
       console.error("[notify] push send failed", err instanceof Error ? err.message : err);
     });
   }

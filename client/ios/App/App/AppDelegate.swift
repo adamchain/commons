@@ -1,5 +1,6 @@
 import UIKit
 import Capacitor
+import UserNotifications
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -7,6 +8,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        let yes = UNNotificationAction(identifier: "HAPPENED_YES", title: "Yes", options: [.foreground])
+        let no = UNNotificationAction(identifier: "HAPPENED_NO", title: "No", options: [.foreground])
+        let didHappen = UNNotificationCategory(identifier: "DID_HAPPEN", actions: [yes, no], intentIdentifiers: [], options: [])
+        UNUserNotificationCenter.current().setNotificationCategories([didHappen])
         MetaAppEvents.start(application, launchOptions: launchOptions)
         return true
     }

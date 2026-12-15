@@ -4,12 +4,15 @@ import mongoose from "mongoose";
 export interface AccessCodeRecord {
   code: string;
   createdAt: string;
+  /** When set, redeeming this code joins that community's public slug. */
+  communitySlug?: string | null;
 }
 
 const AccessCodeSchema = new mongoose.Schema<AccessCodeRecord>(
   {
     code: { type: String, required: true },
     createdAt: { type: String, required: true },
+    communitySlug: { type: String, default: null },
   },
   { collection: "accessCodes" },
 );

@@ -155,7 +155,11 @@ export interface AdminDashboard {
       isFounding: boolean;
       hidden: boolean;
       members: number;
+      /** New members in the dashboard week. */
+      joins: number;
       plans: number;
+      slug: string | null;
+      accessCode: string | null;
       bulletinPosts: number;
       activeMembers: number;
       lastActivityAt: string | null;
@@ -1606,6 +1610,12 @@ function buildCommunityRows(
         if (!includeSeed && store.findUserById(actor.userId)?.accountSource === "seed") continue;
         active.add(actor.userId);
       }
+      const joins = store.listCommunityMembers(c.id).filter((member) => {
+        const day = dayKeyFromIso(member.joinedAt);
+        if (!day || !week.has(day)) return false;
+        if (!includeSeed && store.findUserById(member.userId)?.accountSource === "seed") return false;
+        return member.role !== "organizer";
+      }).length;
       return {
         id: c.id,
         name: c.name,
@@ -1613,6 +1623,9 @@ function buildCommunityRows(
         isFounding: c.isFounding,
         hidden: Boolean(c.hiddenAt),
         members: membersOf(c.id),
+        joins,
+        slug: c.slug ?? null,
+        accessCode: c.accessCode ?? null,
         plans: plans.filter((p) => p.communityId === c.id).length,
         bulletinPosts: posts.filter((p) => p.communityId === c.id && !p.parentId).length,
         activeMembers: active.size,

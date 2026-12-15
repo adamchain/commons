@@ -11,6 +11,7 @@ import { ParticipationButtons } from "../components/ParticipationButtons";
 import { PlanSafetyMenu } from "../components/PlanSafetyMenu";
 import { ShareSheet } from "../components/ShareSheet";
 import { AddToCalendarSheet } from "../components/AddToCalendarSheet";
+import { MetPeoplePrompt } from "../components/MetPeoplePrompt";
 import { JoinedActionsSheet } from "../components/JoinedActionsSheet";
 import { canAddToCalendar } from "../lib/calendar";
 import { BottomSheet } from "../components/ui/BottomSheet";
@@ -348,8 +349,11 @@ export function PlanDetailPage() {
     popOrNavigate(navigate, backHref);
   }
 
+  const showMet = new URLSearchParams(location.search).get("met") === "1";
+
   return (
     <main className="app-shell app-shell--wide app-shell--with-nav plan-detail-page">
+      {showMet && <MetPeoplePrompt planId={id} />}
       <div className="plan-detail-safe-scrim" aria-hidden="true" />
       <div className={`plan-detail-hero${coverSrc || ideaCoverFallback ? "" : " plan-detail-hero--empty"}`}>
         <div className="plan-detail-hero-media">

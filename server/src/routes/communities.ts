@@ -26,6 +26,7 @@ import { textBlockedReason } from "../lib/contentFilter.js";
 import { buildCommunityAnalytics } from "../lib/communityDashboard.js";
 import { communityFeedSignals, type CommunityFeedSignal } from "../lib/communityFeed.js";
 import { demoPlanHiddenFrom } from "../lib/feedScope.js";
+import { communityPublicSlug, findLiveCommunityBySlug } from "../lib/communityPublic.js";
 import {
   communityCategoriesOf,
   parseCommunityCategories,
@@ -465,6 +466,41 @@ communitiesRouter.post("/", requireAuth, async (req, res) => {
 
 // GET /api/communities/:id — full detail. Pending communities are only visible
 // to their creator and to COMMONS admins.
+/** Logged-out page for /c/<slug>. Gather's QR uses /c/gather even before the community row exists. */
+communitiesRouter.get("/public/:slug", (req, res) => {
+  const slug = String(req.params.slug || "").trim().toLowerCase();
+  const community = findLiveCommunityBySlug(slug);
+  if (!community) {
+    if (slug !== "gather") {
+      res.status(404).json({ error: "Community not found" });
+      return;
+    }
+    res.json({
+      id: null,
+      slug: "gather",
+      name: "Gather",
+      description: "Join Commons at Gather. You'll land in the community once you're in.",
+      city: null,
+      memberCount: 0,
+      coverImage: null,
+      accessCode: "GATHER",
+      available: false,
+    });
+    return;
+  }
+  res.json({
+    id: community.id,
+    slug: communityPublicSlug(community),
+    name: community.name,
+    description: community.description,
+    city: community.city ?? null,
+    memberCount: community.memberCount,
+    coverImage: toImageUrl(community.coverImage ?? undefined) || null,
+    accessCode: community.accessCode ?? (communityPublicSlug(community) === "gather" ? "GATHER" : null),
+    available: true,
+  });
+});
+
 communitiesRouter.get("/:id", requireAuth, async (req, res) => {
   const viewerId = String(req.userId);
   const community = store.findCommunityById(String(req.params.id));

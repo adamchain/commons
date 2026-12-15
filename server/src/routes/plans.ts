@@ -24,6 +24,8 @@ import {
   type PublicUser,
 } from "../types/shared.js";
 import { emit } from "../lib/notify.js";
+import { notifyNewPlan } from "../lib/reach.js";
+import { expirePlanAndHandOff } from "../lib/nudges.js";
 import {
   forgetSpotWaitlist,
   notifySpotOpened,
@@ -186,6 +188,8 @@ export async function planSummary(plan: PlanRecord, viewerId: string | null): Pr
     neighborhoodId: plan.neighborhoodId,
     location: plan.location,
     createdAt: plan.createdAt,
+    lastMessageAt: store.findGroupConversationByPlan(plan.id)?.lastMessageAt ?? null,
+    feedPinned: Boolean(plan.feedPinnedAt),
     date: plan.date,
     time: plan.time,
     isFlexibleTime: plan.isFlexibleTime,
@@ -301,25 +305,25 @@ plansRouter.get("/:id/public", (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  // A logged-out visitor has not joined, so they never see time, venue,
-  // address, or headcount — just enough to decide to join Commons. Private
-  // plans drop the neighborhood too.
+  // Time and venue are on the public page so a host can share the link.
+  // "Keep details private until people join" still withholds them.
   const detailsHidden = plan.hideDetailsUntilJoined === true;
   const hoodName = store.findNeighborhoodById(plan.neighborhoodId)?.name ?? null;
+  const flexiblePlace = plan.isFlexibleLocation === true || !plan.location?.name?.trim();
   const dto: PublicPlanDTO = {
     id: plan.id,
     title: plan.title,
     date: plan.date,
-    time: "",
-    isFlexibleTime: true,
+    time: detailsHidden ? "" : plan.time,
+    isFlexibleTime: detailsHidden ? true : plan.isFlexibleTime,
     isFlexibleDate: plan.isFlexibleDate ?? false,
     isThisWeek: plan.isThisWeek ?? false,
-    isFlexibleLocation: true,
-    locationName: "",
+    isFlexibleLocation: detailsHidden ? true : flexiblePlace,
+    locationName: detailsHidden || flexiblePlace ? "" : plan.location.name,
     neighborhoodName: detailsHidden ? null : hoodName,
     dayLabel: planDayLabel(plan),
     hostFirstName: "A host",
-    hostEmoji: "✨",
+    hostEmoji: plan.hostEmoji || "✨",
     coverImage: detailsHidden ? "" : coverUrlFor(plan),
     description: undefined,
     tags: [],
@@ -643,7 +647,10 @@ plansRouter.post("/", requireAuth, async (req, res) => {
   if (fromPlanId && fromPlanId !== plan.id) {
     const prevPlan = store.findPlanById(fromPlanId);
     const prevPart = store.findParticipation(fromPlanId, userId);
-    const concluded = Boolean(prevPlan?.cancelledAt) || (prevPlan ? planHasEnded(prevPlan) : false);
+    const concluded =
+      Boolean(prevPlan?.cancelledAt) ||
+      Boolean(prevPlan?.expiredAt) ||
+      (prevPlan ? planHasEnded(prevPlan) : false);
     const mayReplan =
       Boolean(prevPlan) &&
       concluded &&
@@ -715,19 +722,7 @@ plansRouter.post("/", requireAuth, async (req, res) => {
         );
       }
     }
-    if (communityId) {
-      const community = store.findCommunityById(communityId);
-      if (community && community.organizerId !== userId) {
-        await emit({
-          userId: community.organizerId,
-          kind: "communityPlanPosted",
-          body: `${hostName} posted "${title}" to ${community.name}`,
-          planId: plan.id,
-          communityId,
-          dedupKey: `communityPlanPosted:${plan.id}`,
-        });
-      }
-    }
+    await notifyNewPlan(plan, me);
   })().catch((err) => {
     console.error("[plans] create notify failed", err instanceof Error ? err.message : err);
   });
@@ -1884,6 +1879,36 @@ plansRouter.post("/:id/happened-outcome", requireAuth, async (req, res) => {
   store.updatePlan(planId, { happenedOutcome: outcome, happenedAt: new Date().toISOString() });
   store.log("plan_happened_outcome", { planId, by: userId, outcome });
   res.json({ ok: true, happenedOutcome: outcome });
+});
+
+/** Host answers "Still on?" after a week of quiet. No expires the plan and hands it to the people in it. */
+plansRouter.post("/:id/still-on", requireAuth, async (req, res) => {
+  const userId = String(req.userId);
+  const planId = String(req.params.id);
+  const answer = String(req.body?.answer ?? "");
+  if (answer !== "yes" && answer !== "no") {
+    res.status(400).json({ error: "answer must be yes or no" });
+    return;
+  }
+  const plan = store.findPlanById(planId);
+  if (!plan) {
+    res.status(404).json({ error: "Plan not found" });
+    return;
+  }
+  if (!isPlanHost(plan, userId)) {
+    res.status(403).json({ error: "Only the host can answer" });
+    return;
+  }
+  if (answer === "yes") {
+    store.updatePlan(planId, { stillOnAt: new Date().toISOString(), quietPromptAt: null });
+    store.log("plan_still_on", { planId, by: userId, answer });
+    res.json({ ok: true, stillOn: true });
+    return;
+  }
+  const current = store.findPlanById(planId);
+  if (current && !current.expiredAt) await expirePlanAndHandOff(current, { force: true });
+  store.log("plan_still_on", { planId, by: userId, answer });
+  res.json({ ok: true, stillOn: false });
 });
 
 /** Host keeps or deletes the group chat after the event ends. */

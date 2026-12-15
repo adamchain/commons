@@ -24,6 +24,31 @@ export function downloadDestination(): { href: string; label: string } {
   return { href: APP_STORE_URL, label: "Download for iPhone" };
 }
 
+/**
+ * Open this path in the installed app. iPhone uses the commons:// scheme, then
+ * the App Store. Android uses an intent that falls through to Play.
+ */
+export function openInCommons(path: string): void {
+  const store = downloadDestination().href;
+  const os = deviceOs();
+  const clean = path.replace(/^\//, "");
+  if (os === "android") {
+    const fallback = encodeURIComponent(store);
+    window.location.href = `intent://${clean}#Intent;scheme=commons;package=com.oncommons.mvp;S.browser_fallback_url=${fallback};end`;
+    return;
+  }
+  if (os === "ios") {
+    const started = Date.now();
+    window.location.href = `commons://${clean}`;
+    window.setTimeout(() => {
+      if (document.visibilityState === "hidden") return;
+      if (Date.now() - started < 2000) window.location.href = store;
+    }, 1400);
+    return;
+  }
+  window.location.href = store;
+}
+
 /** Update and download links. Android never falls through to the App Store. */
 export function storeUrlForDevice(serverUrl?: string | null): string {
   if (deviceOs() === "android") {

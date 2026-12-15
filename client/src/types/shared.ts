@@ -281,6 +281,10 @@ export interface PlanDTO {
   };
   /** ISO timestamp when the plan was posted — drives recency sort for ideas. */
   createdAt: string;
+  /** Latest group-chat message. Null until the thread has one. */
+  lastMessageAt?: string | null;
+  /** Admin pinned this plan to the top of the feed. */
+  feedPinned?: boolean;
   date: string;
   time: string;
   isFlexibleTime: boolean;
@@ -624,7 +628,10 @@ export type NotificationKind =
   | "welcome"
   | "communityReview"
   | "helpReply"
-  | "appUpdate";
+  | "appUpdate"
+  | "planStillOn"
+  | "planHandoff"
+  | "interestMatch";
 
 export interface NotificationDTO {
   id: string;

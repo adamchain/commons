@@ -282,6 +282,14 @@ export interface PlanRecord {
   happenedOutcome?: "yes" | "no" | "rescheduled" | null;
   /** When the host answered "Did this happen?". */
   happenedAt?: string | null;
+  /** Admin pin. While set, the plan stays at the top of the feed. */
+  feedPinnedAt?: string | null;
+  /** Quiet for 21 days — off the feed. Members can post it themselves. */
+  expiredAt?: string | null;
+  /** Host answered "Still on?" yes. Resets the quiet clock. */
+  stillOnAt?: string | null;
+  /** When the "Still on?" prompt last went out. */
+  quietPromptAt?: string | null;
   /** Group chat for this event. Absent or true = on. False hides and blocks the thread. */
   chatEnabled?: boolean;
   /** Host chose to keep the group chat after the event ended. */
@@ -575,6 +583,10 @@ export interface CommunityRecord {
   screeningLog?: { userId: string; answer: string; at: string }[];
   /** City, neighborhood, or venue chosen at creation. */
   city?: string | null;
+  /** Public link /c/<slug>. Set once so a rename doesn't break a QR code. */
+  slug?: string | null;
+  /** Signup code that drops someone into this community. GATHER for Gather. */
+  accessCode?: string | null;
   /** Optional admin note captured on rejection, shown to the creator. */
   rejectionNote?: string | null;
   submittedAt: string;
@@ -657,7 +669,10 @@ export interface NotificationRecord {
     | "welcome"
     | "communityReview"
     | "helpReply"
-    | "appUpdate";
+    | "appUpdate"
+    | "planStillOn"
+    | "planHandoff"
+    | "interestMatch";
   body: string;
   planId?: string;
   /** Weekly digest — each listed plan, in body order. */
@@ -861,6 +876,31 @@ function generateInviteCode(): string {
 /** Normalize user input — uppercase, strip whitespace + dashes. */
 export function normalizeInviteCode(raw: string): string {
   return raw.toUpperCase().replace(/[\s-]/g, "");
+}
+
+/** Public /c/<slug> token. Stored on the community so renames don't break a printed QR. */
+export function slugifyCommunityName(name: string): string {
+  const base = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return base || "community";
+}
+
+function uniqueCommunitySlug(name: string): string {
+  const base = slugifyCommunityName(name);
+  const taken = new Set(
+    snapshot.communities.map((c) => (c.slug ?? "").trim().toLowerCase()).filter(Boolean),
+  );
+  if (!taken.has(base)) return base;
+  for (let n = 2; n < 100; n++) {
+    const next = `${base}-${n}`;
+    if (!taken.has(next)) return next;
+  }
+  return `${base}-${Date.now().toString(36)}`;
 }
 
 function load(): Snapshot {
@@ -2565,6 +2605,8 @@ export const store = {
       visibility: input.visibility ?? "everyone",
       screeningQuestion: input.screeningQuestion ?? null,
       city: input.city?.trim() ? input.city.trim().slice(0, 80) : null,
+      slug: uniqueCommunitySlug(input.name),
+      accessCode: null,
       socialLinks: input.socialLinks ?? null,
       rejectionNote: null,
       submittedAt: now,

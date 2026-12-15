@@ -1,4 +1,10 @@
-import { calendarDayInPlanZone, planEndTimestamp, planHasEnded, planStartTimestamp } from "./planTime.js";
+import {
+  calendarDayFromIso,
+  calendarDayInPlanZone,
+  planHasEnded,
+  planStartTimestamp,
+  weekdayHourInPlanZone,
+} from "./planTime.js";
 import { demoPlanHiddenFrom } from "./feedScope.js";
 import { store, type PlanRecord } from "../store.js";
 import { emit } from "./notify.js";
@@ -315,31 +321,142 @@ export async function runFullInterestedNotices(): Promise<void> {
   }
 }
 
-/**
- * "Did this happen?" — after the plan has ended, not a couple hours after it
- * starts. Tied to the start, this was arriving while the plan was still ahead.
- */
-const DID_HAPPEN_SENT = new Set<string>();
-export async function runDidThisHappenPrompts(): Promise<void> {
-  const now = Date.now();
-  for (const plan of store.listPlans()) {
-    if (plan.cancelledAt) continue;
-    if (plan.happenedOutcome) continue;
-    if (plan.isFlexibleTime && !plan.time) continue;
-    if (!planHasEnded(plan)) continue;
-    const elapsed = now - planEndTimestamp(plan);
-    if (elapsed < 0 || elapsed > 2 * 60 * 60 * 1000) continue;
+function addCalendarDays(iso: string, days: number): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
 
-    const key = plan.id;
-    if (DID_HAPPEN_SENT.has(key)) continue;
-    const created = await emit({
+function daysAfter(fromDay: string, toDay: string): number {
+  const start = Date.parse(`${fromDay}T00:00:00Z`);
+  const end = Date.parse(`${toDay}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return 0;
+  return Math.round((end - start) / (24 * 60 * 60 * 1000));
+}
+
+/** Day the "did it happen" question is about. Flexible plans use the latest join, not a missing clock. */
+function didHappenAnchorDay(plan: PlanRecord): string | null {
+  if (plan.isFlexibleDate && !plan.lockedAt) {
+    const joins = store
+      .listParticipationsForPlan(plan.id)
+      .filter((p) => p.state === "going" && p.userId !== plan.creatorId)
+      .map((p) => p.updatedAt)
+      .sort();
+    const latest = joins.at(-1);
+    if (!latest) return null;
+    return calendarDayFromIso(latest);
+  }
+  const day = plan.date.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("2099")) return null;
+  return day;
+}
+
+/**
+ * "Did this happen?" the morning after, including flexible plans.
+ * The old two-hour window after the end was easy to miss, which left hosts unanswered.
+ * Asks once, and catches plans whose morning was in the last 120 days.
+ */
+export async function runDidThisHappenPrompts(): Promise<void> {
+  const now = new Date();
+  const today = calendarDayInPlanZone(now);
+  const hour = weekdayHourInPlanZone(now.toISOString())?.hour ?? 0;
+
+  for (const plan of store.listPlans()) {
+    if (plan.cancelledAt || plan.expiredAt || plan.happenedOutcome) continue;
+    const anchor = didHappenAnchorDay(plan);
+    if (!anchor) continue;
+    const promptDay = addCalendarDays(anchor, 1);
+    if (today < promptDay) continue;
+    if (today === promptDay && hour < 8) continue;
+    if (daysAfter(promptDay, today) > 120) continue;
+
+    await emit({
       userId: plan.creatorId,
       kind: "didThisHappen",
       body: `Did "${plan.title}" happen?`,
       planId: plan.id,
       dedupKey: `didThisHappen:${plan.id}`,
     });
-    if (created) DID_HAPPEN_SENT.add(key);
+  }
+}
+
+function lastActivityMs(plan: PlanRecord): number {
+  const stamps = [plan.createdAt, plan.stillOnAt ?? ""];
+  const conv = store.findGroupConversationByPlan(plan.id);
+  if (conv?.lastMessageAt) stamps.push(conv.lastMessageAt);
+  for (const row of store.listParticipationsForPlan(plan.id)) {
+    if (row.updatedAt) stamps.push(row.updatedAt);
+  }
+  let max = 0;
+  for (const stamp of stamps) {
+    const n = Date.parse(stamp);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return max;
+}
+
+/** Take a quiet plan off the feed and let everyone who was in it post it themselves. */
+export async function expirePlanAndHandOff(plan: PlanRecord, opts?: { force?: boolean }): Promise<void> {
+  if (plan.expiredAt) return;
+  if (plan.feedPinnedAt && !opts?.force) return;
+  const expiredAt = new Date().toISOString();
+  store.updatePlan(plan.id, { expiredAt });
+  store.log("plan_expired", { planId: plan.id });
+  const people = new Set<string>([plan.creatorId]);
+  for (const row of store.listParticipationsForPlan(plan.id)) {
+    if (row.state === "going" || row.state === "interested") people.add(row.userId);
+  }
+  await Promise.all(
+    [...people].map((userId) =>
+      emit({
+        userId,
+        kind: "planHandoff",
+        body: `"${plan.title}" has gone quiet. Post it yourself if you still want to do it.`,
+        planId: plan.id,
+        dedupKey: `planHandoff:${plan.id}:${userId}`,
+      }),
+    ),
+  );
+}
+
+const QUIET_ASK_MS = 7 * 24 * 60 * 60 * 1000;
+const QUIET_EXPIRE_MS = 21 * 24 * 60 * 60 * 1000;
+
+/**
+ * "Still on?" after 7 quiet days. At 21 quiet days the plan leaves the feed
+ * and the people in it can post it themselves. A future date is not expired
+ * out from under the host. Pinned plans stay up.
+ */
+export async function runQuietPlanLifecycle(): Promise<void> {
+  const now = Date.now();
+  const today = calendarDayInPlanZone(new Date(now));
+  for (const plan of store.listPlans()) {
+    if (plan.cancelledAt || plan.expiredAt || plan.happenedOutcome || plan.feedPinnedAt) continue;
+    const activity = lastActivityMs(plan);
+    if (!activity) continue;
+    const quietFor = now - activity;
+    const day = plan.date.slice(0, 10);
+    const futureDated =
+      !plan.isFlexibleDate &&
+      /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+      !day.startsWith("2099") &&
+      day >= today &&
+      !planHasEnded(plan);
+
+    if (quietFor >= QUIET_EXPIRE_MS && !futureDated) {
+      await expirePlanAndHandOff(plan);
+      continue;
+    }
+    if (quietFor < QUIET_ASK_MS) continue;
+    const stamp = plan.stillOnAt ?? "first";
+    await emit({
+      userId: plan.creatorId,
+      kind: "planStillOn",
+      body: `Still on for "${plan.title}"? It's been quiet.`,
+      planId: plan.id,
+      dedupKey: `planStillOn:${plan.id}:${stamp}`,
+    });
   }
 }
 
@@ -421,6 +538,7 @@ export function startNudgeSchedulers(): void {
     void evictInterestedFromClosedPlans().catch((e) => console.error(e));
     // The old 48h/24h "still full" notes stay off. Fullness removes people immediately.
     void runDidThisHappenPrompts().catch((e) => console.error(e));
+    void runQuietPlanLifecycle().catch((e) => console.error(e));
     void runWeekendNudgeIfWeekendEve().catch((e) => console.error(e));
     // Looking-for recovery stays off. It retried the same dedup key every tick
     // and Mongo rejected the extra notification row.

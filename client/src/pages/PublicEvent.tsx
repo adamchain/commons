@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, parseApiError } from "../api/http";
 import { formatPhoneInput, formatPlanWhenLine, isValidPhoneInput, planHeadline } from "../lib/format";
+import { openInCommons } from "../lib/appStore";
 import { type PublicPlanDTO } from "../types/shared";
 import { LoadingScreen } from "../components/LoadingScreen";
 import { IdeaCoverFallback } from "../components/CoverThumb";
@@ -74,16 +75,19 @@ export function PublicEventPage() {
   }
   if (!plan) return <LoadingScreen simple tagline="Loading the plan…" />;
 
-  // Logged-out visitors only ever see the day (and neighborhood, unless the
-  // plan is private). The time, venue, host, and headcount are withheld by the
-  // server — you join Commons to see them.
-  const dayLine =
-    plan.dayLabel ||
-    formatPlanWhenLine(plan.date, "", true, {
-      isFlexibleDate: plan.isFlexibleDate,
-      isThisWeek: plan.isThisWeek,
-      isFlexibleLocation: true,
-    });
+  const whenLine = plan.detailsHidden
+    ? plan.dayLabel ||
+      formatPlanWhenLine(plan.date, "", true, {
+        isFlexibleDate: plan.isFlexibleDate,
+        isThisWeek: plan.isThisWeek,
+        isFlexibleLocation: true,
+      })
+    : formatPlanWhenLine(plan.date, plan.time, plan.isFlexibleTime, {
+        isFlexibleDate: plan.isFlexibleDate,
+        isThisWeek: plan.isThisWeek,
+        isFlexibleLocation: plan.isFlexibleLocation,
+      });
+  const venue = !plan.detailsHidden && plan.locationName ? plan.locationName : null;
   const showCover = Boolean(plan.coverImage) && !coverFailed;
 
   return (
@@ -113,12 +117,15 @@ export function PublicEventPage() {
           </div>
 
           <h1 className="public-event-title">{planHeadline(plan.title)}</h1>
-          <div className="public-event-meta">{dayLine}</div>
+          <div className="public-event-meta">{whenLine}</div>
+          {venue ? <div className="public-event-meta">{venue}</div> : null}
           {plan.neighborhoodName ? (
-            <div className="public-event-meta">📍 {plan.neighborhoodName}</div>
+            <div className="public-event-meta">{plan.neighborhoodName}</div>
           ) : null}
 
-          <div className="public-event-attendance">Join Commons to see details</div>
+          {plan.detailsHidden ? (
+            <div className="public-event-attendance">Join Commons to see details</div>
+          ) : null}
 
           {plan.cancelled ? (
             <div className="public-event-cancelled">This plan was cancelled by the host.</div>
@@ -139,8 +146,11 @@ export function PublicEventPage() {
               <button className="btn-primary btn-block" disabled={busy || !isValidPhoneInput(phoneNumber)} onClick={join}>
                 {busy ? "Sending…" : "Join & RSVP"}
               </button>
+              <button type="button" className="public-event-open" onClick={() => openInCommons(`/plans/${plan.id}`)}>
+                Open in COMMONS
+              </button>
               <p className="onboarding-fineprint">
-                We&apos;ll text a code.
+                We&apos;ll text a code. No app yet? Open in COMMONS sends you to the store.
               </p>
             </div>
           )}

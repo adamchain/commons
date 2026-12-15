@@ -4,4 +4,7 @@
     <string name="title_activity_main">COMMONS</string>
     <string name="package_name">com.oncommons.mvp</string>
     <string name="custom_url_scheme">com.oncommons.mvp</string>
+    <string name="facebook_app_id">1815312392924142</string>
+    <string name="facebook_client_token">7da19b1a3678d50178cae6d24b1975cd</string>
+    <string name="fb_login_protocol_scheme">fb1815312392924142</string>
 </resources>

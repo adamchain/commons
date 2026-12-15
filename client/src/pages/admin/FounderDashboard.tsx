@@ -143,7 +143,10 @@ type Dashboard = {
       isFounding: boolean;
       hidden: boolean;
       members: number;
+      joins?: number;
       plans: number;
+      slug?: string | null;
+      accessCode?: string | null;
       bulletinPosts: number;
       activeMembers: number;
       lastActivityAt: string | null;
@@ -1337,6 +1340,7 @@ function Communities({
               <tr>
                 <th>Community</th>
                 <th className="is-num">Members</th>
+                <th className="is-num">Joins</th>
                 <th className="is-num">Plans</th>
                 <th className="is-num">Bulletin</th>
                   <th className="is-num">Active</th>
@@ -1354,10 +1358,13 @@ function Communities({
                         {c.name}
                         {c.isFounding ? <span className="fdash-type"> · Founding</span> : null}
                         {c.hidden ? <span className="fdash-type"> · Hidden</span> : null}
+                        {c.slug ? <span className="fdash-type"> · /c/{c.slug}</span> : null}
+                        {c.accessCode ? <span className="fdash-type"> · {c.accessCode}</span> : null}
                       </button>
                     </div>
                   </td>
                   <td className="is-num">{c.members}</td>
+                  <td className="is-num">{c.joins ?? 0}</td>
                   <td className="is-num">{c.plans}</td>
                   <td className="is-num">{c.bulletinPosts}</td>
                   <td className="is-num">{c.activeMembers}</td>

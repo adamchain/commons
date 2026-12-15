@@ -43,6 +43,7 @@ import { startNudgeSchedulers } from "./lib/nudges.js";
 import { publicWebOrigin } from "./lib/publicOrigin.js";
 import { seedIfEmpty } from "./seed.js";
 import { ensureLaunchAccessCodes } from "./lib/accessCodes.js";
+import { findLiveCommunityBySlug, linkGatherCommunity } from "./lib/communityPublic.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -164,6 +165,7 @@ const APPLE_APP_SITE_ASSOCIATION = {
           "NOT /admin/*",
           "/plans/*",
           "/communities/*",
+          "/c/*",
           "/profile/*",
         ],
       },
@@ -179,6 +181,28 @@ function sendAppleAppSiteAssociation(_req: express.Request, res: express.Respons
 
 app.get("/.well-known/apple-app-site-association", sendAppleAppSiteAssociation);
 app.get("/apple-app-site-association", sendAppleAppSiteAssociation);
+
+// Android App Links. Fingerprints come from Play App Signing
+// (ANDROID_SHA256_CERT_FINGERPRINTS, comma-separated). Without them the file
+// still answers, and the app can be chosen by hand.
+app.get("/.well-known/assetlinks.json", (_req, res) => {
+  const fingerprints = (process.env.ANDROID_SHA256_CERT_FINGERPRINTS ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => /^[0-9A-F:]+$/i.test(item));
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.json([
+    {
+      relation: ["delegate_permission/common.handle_all_urls"],
+      target: {
+        namespace: "android_app",
+        package_name: "com.oncommons.mvp",
+        sha256_cert_fingerprints: fingerprints,
+      },
+    },
+  ]);
+});
 
 // Public. The installed app compares this to its own version on launch.
 app.get("/api/app/release", (_req, res) => {
@@ -219,6 +243,15 @@ if (isProduction) {
       if (plan) {
         res.setHeader("Cache-Control", "public, max-age=120");
         res.type("html").send(injectPlanMeta(indexHtml, plan, publicOrigin(req)));
+        return;
+      }
+    }
+    const shortSlug = /^\/c\/([^/]+)\/?$/.exec(req.path);
+    if (shortSlug) {
+      const community = findLiveCommunityBySlug(decodeURIComponent(shortSlug[1] ?? ""));
+      if (community) {
+        res.setHeader("Cache-Control", "public, max-age=120");
+        res.type("html").send(injectCommunityMeta(indexHtml, community, publicOrigin(req)));
         return;
       }
     }
@@ -273,6 +306,7 @@ async function bootstrap(): Promise<void> {
   // when Mongo is offline and the snapshot came from data.json).
   store.ensureForumsForInterests();
   await ensureLaunchAccessCodes();
+  linkGatherCommunity();
   await seedIfEmpty();
   startNudgeSchedulers();
   warmCoverCatalog();

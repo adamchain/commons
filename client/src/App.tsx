@@ -31,6 +31,7 @@ const NewLandingPage = lazy(() => import("./pages/NewLanding").then(m => ({ defa
 const LegalPage = lazy(() => import("./pages/Legal").then(m => ({ default: m.LegalPage })));
 const PlanDetailPage = lazy(() => import("./pages/PlanDetail").then(m => ({ default: m.PlanDetailPage })));
 const PublicEventPage = lazy(() => import("./pages/PublicEvent").then(m => ({ default: m.PublicEventPage })));
+const PublicCommunityPage = lazy(() => import("./pages/PublicCommunity").then(m => ({ default: m.PublicCommunityPage })));
 const AdminPage = lazy(() => import("./pages/admin/FounderDashboard").then(m => ({ default: m.AdminPage })));
 const ProfilePage = lazy(() => import("./pages/Profile").then(m => ({ default: m.ProfilePage })));
 const EditProfilePage = lazy(() => import("./pages/EditProfile").then(m => ({ default: m.EditProfilePage })));
@@ -155,6 +156,40 @@ function PlanRoute() {
     );
   }
   return <PublicEventPage />;
+}
+
+function communityCodeFor(slug: string, search: string): string | undefined {
+  const params = new URLSearchParams(search);
+  const explicit = params.get("code")?.trim();
+  if (explicit) return explicit;
+  if (slug.toLowerCase() === "gather" || /gather/i.test(params.get("from") ?? "")) return "GATHER";
+  return undefined;
+}
+
+// /c/<slug> is the public community link (Gather's QR). Signed-in members go
+// to the community. Everyone else starts onboarding with the code filled in.
+function CommunityRoute() {
+  const { slug = "" } = useParams();
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  if (loading && !user) return <LoadingScreen simple tagline="A place for plans meant to be shared." />;
+  const communityCode = communityCodeFor(slug, location.search);
+  const heardPrefill = communityCode?.toUpperCase() === "GATHER" ? "Gather" : undefined;
+  if (user && !needsOnboarding(user)) return <PublicCommunityPage />;
+  if (isNative() || (user && needsOnboarding(user))) {
+    return (
+      <Navigate
+        to="/onboarding"
+        state={{
+          redirect: `${location.pathname}${location.search}`,
+          communityCode,
+          heardPrefill,
+        }}
+        replace
+      />
+    );
+  }
+  return <PublicCommunityPage />;
 }
 
 function useNativeBackButton() {
@@ -352,6 +387,7 @@ export default function App() {
         <Route path="/plans/new" element={<Protected><CreatePlanPage /></Protected>} />
         <Route path="/plans/:id/edit" element={<Protected><CreatePlanPage /></Protected>} />
         <Route path="/plans/:id" element={<PlanRoute />} />
+        <Route path="/c/:slug" element={<CommunityRoute />} />
         <Route path="/plans/:planId/chat" element={<Protected><ChatPage /></Protected>} />
         <Route path="/network" element={<Protected><NetworkPage /></Protected>} />
         <Route path="/dm/:userId" element={<Protected><DmChatPage /></Protected>} />

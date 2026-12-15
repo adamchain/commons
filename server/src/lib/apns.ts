@@ -120,6 +120,8 @@ export interface PushPayload {
   title: string;
   body: string;
   data?: Record<string, string>;
+  /** APNs category. DID_HAPPEN shows Yes and No on the lock screen. */
+  category?: string;
 }
 
 interface ApnsResult {
@@ -151,6 +153,7 @@ async function sendApnsTo(env: ApnsEnv, token: string, payload: PushPayload): Pr
     aps: {
       alert: { title: payload.title, body: payload.body },
       sound: "default",
+      ...(payload.category ? { category: payload.category } : {}),
     },
     ...(payload.data ?? {}),
   });

@@ -25,7 +25,8 @@ import { planHasEnded } from "../lib/planTime.js";
 import { nextNetworkPrompt, otherGoingIds, userWasGoing } from "../lib/networkPrompt.js";
 import { emit } from "../lib/notify.js";
 import { textBlockedReason } from "../lib/contentFilter.js";
-import { isLaunchAccessCode } from "../lib/accessCodes.js";
+import { communitySlugForAccessCode, isLaunchAccessCode } from "../lib/accessCodes.js";
+import { findLiveCommunityBySlug } from "../lib/communityPublic.js";
 import { sendCompleteRegistration } from "../lib/metaConversions.js";
 
 function clipAttr(value: unknown, max: number): string | undefined {
@@ -518,7 +519,12 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
     patch.onboardingComplete = req.body.onboardingComplete;
   }
   if (typeof req.body?.heardAbout === "string") {
-    patch.heardAbout = clipAttr(req.body.heardAbout, 80) ?? "";
+    const heard = clipAttr(req.body.heardAbout, 80) ?? "";
+    if (!heard.trim()) {
+      res.status(400).json({ error: "Tell us how you heard about Commons" });
+      return;
+    }
+    patch.heardAbout = heard;
   }
   if (typeof req.body?.invitedByName === "string") {
     patch.invitedByName = clipAttr(req.body.invitedByName, 80) ?? "";
@@ -696,7 +702,20 @@ authRouter.post("/redeem-code", requireAuth, async (req, res) => {
   // Shared launch codes live in Mongo and can be used by anyone. The App Store
   // build already posts unknown codes here, so a new code works without an update.
   if (await isLaunchAccessCode(code)) {
-    res.json({ ok: true });
+    const slug = communitySlugForAccessCode(code);
+    const community = slug ? findLiveCommunityBySlug(slug) : undefined;
+    if (community) {
+      const existing = store.findCommunityMembership(community.id, userId);
+      if (existing?.role !== "organizer") {
+        store.upsertCommunityMembership({
+          communityId: community.id,
+          userId,
+          role: "member",
+          status: "active",
+        });
+      }
+    }
+    res.json({ ok: true, communityId: community?.id ?? null, communitySlug: slug });
     return;
   }
   const row = store.findInviteCodeByCode(code);
@@ -770,7 +789,7 @@ authRouter.post("/network-add", requireAuth, async (req, res) => {
     return;
   }
   const plan = store.findPlanById(planId);
-  if (!plan || !planHasEnded(plan)) {
+  if (!plan || (plan.happenedOutcome !== "yes" && !planHasEnded(plan))) {
     res.status(400).json({ error: "This plan isn’t ready for network adds yet" });
     return;
   }

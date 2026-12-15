@@ -213,6 +213,23 @@ export function CreatePlanPage() {
     networkEveryone: false,
     markedFull: false,
   });
+  useEffect(() => {
+    if (!fromPlanId || prefillTitle) return;
+    let alive = true;
+    api<PlanDTO>(`/api/plans/${fromPlanId}`)
+      .then((source) => {
+        if (!alive) return;
+        setForm((current) => ({
+          ...current,
+          title: current.title || source.title,
+          description: current.description || source.description || "",
+        }));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [fromPlanId, prefillTitle]);
   const [submitting, setSubmitting] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [error, setError] = useState<string | null>(null);

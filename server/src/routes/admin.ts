@@ -547,6 +547,7 @@ adminRouter.get("/plans", async (req, res) => {
       interestedCount: counts.interested,
       capacity: p.capacity ?? null,
       cancelled: Boolean(p.cancelledAt),
+      feedPinned: Boolean(p.feedPinnedAt),
       communityId: p.communityId ?? null,
       communityName: p.communityId ? communityName.get(p.communityId) ?? null : null,
     };
@@ -557,8 +558,24 @@ adminRouter.get("/plans", async (req, res) => {
       (r) => r.title.toLowerCase().includes(q) || r.creatorName.toLowerCase().includes(q),
     );
   }
-  rows.sort((a, b) => (a.date < b.date ? 1 : -1));
+  rows.sort((a, b) => {
+    if (a.feedPinned !== b.feedPinned) return a.feedPinned ? -1 : 1;
+    return a.date < b.date ? 1 : -1;
+  });
   res.json({ plans: rows.slice(0, 200) });
+});
+
+// POST /api/admin/plans/:id/pin { pinned } — keep a plan at the top of the feed.
+adminRouter.post("/plans/:id/pin", (req, res) => {
+  const plan = store.findPlanById(String(req.params.id));
+  if (!plan) {
+    res.status(404).json({ error: "Plan not found" });
+    return;
+  }
+  const pinned = req.body?.pinned !== false;
+  store.updatePlan(plan.id, { feedPinnedAt: pinned ? new Date().toISOString() : null });
+  store.log("plan_feed_pinned", { planId: plan.id, pinned });
+  res.json({ ok: true, feedPinned: pinned });
 });
 
 // GET /api/admin/plans/:id — plan detail + full participant roster.

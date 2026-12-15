@@ -38,6 +38,7 @@ function inAppRoute(path: string, search: string): string | null {
   if (/^\/plans\/[A-Za-z0-9_-]+\/(?:edit|chat)$/.test(path)) return `${path}${search}`;
   if (/^\/profile\/[^/]+$/.test(path)) return `${path}${search}`;
   if (/^\/communities\/[^/]+$/.test(path)) return `${path}${search}`;
+  if (/^\/c\/[A-Za-z0-9_-]+$/.test(path)) return `${path}${search}`;
   if (/^\/dm\/[^/]+$/.test(path)) return `${path}${search}`;
   return null;
 }

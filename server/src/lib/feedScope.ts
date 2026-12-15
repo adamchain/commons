@@ -66,6 +66,7 @@ export function demoPlanHiddenFrom(
 }
 
 export function planVisibleToViewer(plan: PlanRecord, me: UserRecord): boolean {
+  if (plan.expiredAt) return false;
   if (demoPlanHiddenFrom(plan, me)) return false;
   if (plan.creatorId !== me.id && store.isBlockedEitherWay(me.id, plan.creatorId)) {
     return false;

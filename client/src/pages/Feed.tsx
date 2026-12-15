@@ -10,7 +10,7 @@ import { PostSuccessSheet } from "../components/PostSuccessSheet";
 import { WeekStrip } from "../components/WeekStrip";
 import { EmptyCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
-import { FLEXIBLE_DATE_PLACEHOLDER, isIdeaPlan, planBelongsInPast } from "../lib/planTime";
+import { FLEXIBLE_DATE_PLACEHOLDER, isIdeaPlan, planBelongsInPast, planZoneToday } from "../lib/planTime";
 import { withoutMarkedDemoPlans } from "../lib/demoPlans";
 import { cachedFeedPlans, peekFeedPlans, rememberFeedPlans } from "../lib/feedPrefetch";
 import { consumeFeedScroll } from "../lib/navState";
@@ -21,6 +21,36 @@ import type { AgeRange, InterestTag, MeDTO, NetworkPromptDTO, PlanDTO } from "..
 // time you left the feed was a papercut. They're reset on every app open; see
 // lib/feedFilters.ts and the reset hook in App.tsx.
 const NEARBY_MILES = 15;
+
+type WhenWindow = "all" | "today" | "tomorrow" | "week" | "month" | "anytime";
+
+const WHEN_PILLS: { id: WhenWindow; label: string }[] = [
+  { id: "all", label: "All plans" },
+  { id: "today", label: "Today" },
+  { id: "tomorrow", label: "Tomorrow" },
+  { id: "week", label: "This week" },
+  { id: "month", label: "This month" },
+  { id: "anytime", label: "Anytime" },
+];
+
+function addIsoDays(iso: string, days: number): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function planMatchesWhen(plan: PlanDTO, window: WhenWindow, today: string): boolean {
+  if (window === "all") return true;
+  const anytime = plan.isFlexibleDate || plan.date.startsWith(FLEXIBLE_DATE_PLACEHOLDER);
+  if (window === "anytime") return anytime;
+  if (anytime) return false;
+  const day = plan.date.slice(0, 10);
+  if (window === "today") return day === today;
+  if (window === "tomorrow") return day === addIsoDays(today, 1);
+  if (window === "week") return plan.isThisWeek || (day >= today && day <= addIsoDays(today, 6));
+  return day >= today && day <= addIsoDays(today, 30);
+}
 
 type PersistedFilters = {
   selectedTag: InterestTag | null;
@@ -72,6 +102,7 @@ export function FeedPage() {
   const [networkOnly, setNetworkOnly] = useState(() => loadPersistedFilters().networkOnly);
   const [filterOpen, setFilterOpen] = useState(false);
   const [view, setView] = useState<"plans" | "ideas">("plans");
+  const [whenWindow, setWhenWindow] = useState<WhenWindow>("all");
   const { user, setUser } = useAuth();
   const [networkPrompt, setNetworkPrompt] = useState<NetworkPromptDTO | null>(null);
   const location = useLocation();
@@ -359,6 +390,8 @@ export function FeedPage() {
 
   const activePlans = useMemo(() => {
     let list = plans ?? [];
+    const today = planZoneToday();
+    if (whenWindow !== "all") list = list.filter((p) => planMatchesWhen(p, whenWindow, today));
     if (selectedTag) list = list.filter((p) => p.tags.includes(selectedTag));
     if (nearbyOnly && user?.location) {
       list = list.filter((p) => p.distanceMiles != null && p.distanceMiles <= NEARBY_MILES);
@@ -421,8 +454,13 @@ export function FeedPage() {
         if (pinned) active.unshift(pinned);
       }
     }
+    const feedPinned = active.filter((p) => p.feedPinned);
+    if (feedPinned.length > 0) {
+      const rest = active.filter((p) => !p.feedPinned);
+      active.splice(0, active.length, ...feedPinned, ...rest);
+    }
     return active;
-  }, [plans, view, selectedTag, nearbyOnly, selectedAgeRange, selectedDayIso, hideCancelled, networkOnly, user?.id, user?.location, user?.networkUserIds, justPostedId]);
+  }, [plans, view, whenWindow, selectedTag, nearbyOnly, selectedAgeRange, selectedDayIso, hideCancelled, networkOnly, user?.id, user?.location, user?.networkUserIds, justPostedId]);
 
   const filteredPlans = activePlans;
 
@@ -489,6 +527,21 @@ export function FeedPage() {
         />
 
         <div className="feed-divider" />
+
+        <div className="feed-when" role="tablist" aria-label="When">
+          {WHEN_PILLS.map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              role="tab"
+              aria-selected={whenWindow === pill.id}
+              className={whenWindow === pill.id ? "is-active" : ""}
+              onClick={() => setWhenWindow(pill.id)}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
 
         <div className="feed-toolbar">
           <div className="segmented segmented-feed-view" role="group" aria-label="Feed">
