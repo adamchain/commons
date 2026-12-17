@@ -3,6 +3,7 @@ import { requireAuth } from "../middleware/requireAuth.js";
 import { emit } from "../lib/notify.js";
 import { store } from "../store.js";
 import { demoPlanHiddenFrom, isDemoAccount } from "../lib/feedScope.js";
+import { datedPlanIsPast } from "../lib/planTime.js";
 import { findUserById, findUsersByIds } from "../userRepo.js";
 import type { NotificationDTO } from "../types/shared.js";
 import type { NotificationRecord, UserRecord } from "../store.js";
@@ -39,6 +40,13 @@ notificationsRouter.get("/", requireAuth, async (req, res) => {
         const plan = store.findPlanById(id);
         return !plan || !demoPlanHiddenFrom(plan, viewer);
       });
+    })
+    .filter((n) => {
+      // A past plan only asks "Did it happen?". Drop a "Still on?" that
+      // already went out for one.
+      if (n.kind !== "planStillOn" || !n.planId) return true;
+      const plan = store.findPlanById(n.planId);
+      return !plan || !datedPlanIsPast(plan);
     });
   const users = await findUsersByIds(rows.map((n) => n.profileUserId).filter((id): id is string => Boolean(id)));
   const dtos: NotificationDTO[] = rows.map((n) => {

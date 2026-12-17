@@ -101,7 +101,6 @@ export function FeedPage() {
   const [hideCancelled, setHideCancelled] = useState(() => loadPersistedFilters().hideCancelled);
   const [networkOnly, setNetworkOnly] = useState(() => loadPersistedFilters().networkOnly);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [view, setView] = useState<"plans" | "ideas">("plans");
   const [whenWindow, setWhenWindow] = useState<WhenWindow>("all");
   const { user, setUser } = useAuth();
   const [networkPrompt, setNetworkPrompt] = useState<NetworkPromptDTO | null>(null);
@@ -381,13 +380,6 @@ export function FeedPage() {
     return () => window.removeEventListener(FEED_FILTERS_RESET_EVENT, onReset);
   }, []);
 
-  useEffect(() => {
-    if (!justPostedId) return;
-    const posted = plans.find((p) => p.id === justPostedId);
-    if (!posted) return;
-    setView(isIdeaPlan(posted) ? "ideas" : "plans");
-  }, [justPostedId, plans]);
-
   const activePlans = useMemo(() => {
     let list = plans ?? [];
     const today = planZoneToday();
@@ -409,9 +401,7 @@ export function FeedPage() {
 
     const dated: PlanDTO[] = [];
     const anytimeIdeas: PlanDTO[] = [];
-    const ideas: PlanDTO[] = [];
     for (const p of list) {
-      if (isIdeaPlan(p)) ideas.push(p);
       const dateUnset = p.isFlexibleDate || p.date.startsWith(FLEXIBLE_DATE_PLACEHOLDER);
       if (isIdeaPlan(p) && dateUnset) anytimeIdeas.push(p);
       else dated.push(p);
@@ -427,12 +417,10 @@ export function FeedPage() {
     };
     dated.sort(nearbyFirst);
     anytimeIdeas.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
-    ideas.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
 
-    // Ideas tab is ideas-only. Plans tab includes Just an Idea posts too —
-    // dated ideas sit in the timeline; anytime ideas stay up top so 2099
-    // placeholders don't bury them.
-    const active = view === "ideas" ? ideas : [...anytimeIdeas, ...dated];
+    // Dated ideas sit in the timeline. Anytime ideas stay up top so the
+    // far-future placeholder doesn't bury them.
+    const active = [...anytimeIdeas, ...dated];
     if (user?.location) {
       const near = active.filter((p) => p.distanceMiles != null && p.distanceMiles <= NEARBY_MILES);
       const far = active.filter((p) => !(p.distanceMiles != null && p.distanceMiles <= NEARBY_MILES));
@@ -460,7 +448,7 @@ export function FeedPage() {
       active.splice(0, active.length, ...feedPinned, ...rest);
     }
     return active;
-  }, [plans, view, whenWindow, selectedTag, nearbyOnly, selectedAgeRange, selectedDayIso, hideCancelled, networkOnly, user?.id, user?.location, user?.networkUserIds, justPostedId]);
+  }, [plans, whenWindow, selectedTag, nearbyOnly, selectedAgeRange, selectedDayIso, hideCancelled, networkOnly, user?.id, user?.location, user?.networkUserIds, justPostedId]);
 
   const filteredPlans = activePlans;
 
@@ -468,7 +456,6 @@ export function FeedPage() {
   // A day with nothing you'd actually see stays blank.
   const calendarPlans = useMemo(() => {
     let list = plans ?? [];
-    if (view === "ideas") list = list.filter((p) => isIdeaPlan(p));
     if (selectedTag) list = list.filter((p) => p.tags.includes(selectedTag));
     if (nearbyOnly && user?.location) {
       list = list.filter((p) => p.distanceMiles != null && p.distanceMiles <= NEARBY_MILES);
@@ -480,7 +467,7 @@ export function FeedPage() {
       list = list.filter((p) => networkIds.has(p.creator.id));
     }
     return list.filter((p) => !p.cancelledAt && !planBelongsInPast(p));
-  }, [plans, view, selectedTag, nearbyOnly, selectedAgeRange, hideCancelled, networkOnly, user?.location, user?.networkUserIds]);
+  }, [plans, selectedTag, nearbyOnly, selectedAgeRange, hideCancelled, networkOnly, user?.location, user?.networkUserIds]);
 
 
   const activeFilterCount =
@@ -544,24 +531,6 @@ export function FeedPage() {
         </div>
 
         <div className="feed-toolbar">
-          <div className="segmented segmented-feed-view" role="group" aria-label="Feed">
-            <button
-              type="button"
-              aria-pressed={view === "plans"}
-              className={view === "plans" ? "is-active" : ""}
-              onClick={() => setView("plans")}
-            >
-              All Plans
-            </button>
-            <button
-              type="button"
-              aria-pressed={view === "ideas"}
-              className={view === "ideas" ? "is-active" : ""}
-              onClick={() => setView("ideas")}
-            >
-              Ideas
-            </button>
-          </div>
           <button
             type="button"
             className={`feed-filter-btn ${activeFilterCount > 0 ? "is-active" : ""}`}
@@ -585,7 +554,7 @@ export function FeedPage() {
         <div id="feed-plans">
           {showSpark ? (
             <PostPlanPrompt
-              preferIdea={view === "ideas"}
+              preferIdea={false}
               onDismiss={() => {
                 setFirstRunSpark(false);
                 try {
@@ -599,7 +568,7 @@ export function FeedPage() {
           ) : null}
           {filteredPlans.length === 0 && !showSpark ? (
             <FeedEmptyState
-              view={view}
+              view="plans"
               hasAnyPlans={(plans?.length ?? 0) > 0}
               hasFilters={activeFilterCount > 0 || selectedDayIso !== null}
               onClearFilters={() => {

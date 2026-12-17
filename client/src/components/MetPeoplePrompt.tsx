@@ -1,10 +1,19 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/http";
+import { Avatar } from "./Avatar";
 import { useAuth } from "../context/AuthContext";
 import type { PlanDTO, PublicUser } from "../types/shared";
 
 /** After "Did it happen?" is yes: add the people who were there to your network. */
-export function MetPeoplePrompt({ planId, onDone }: { planId: string; onDone?: () => void }) {
+export function MetPeoplePrompt({
+  planId,
+  onDone,
+  layout = "inline",
+}: {
+  planId: string;
+  onDone?: () => void;
+  layout?: "inline" | "card";
+}) {
   const { user } = useAuth();
   const [people, setPeople] = useState<PublicUser[] | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
@@ -58,6 +67,51 @@ export function MetPeoplePrompt({ planId, onDone }: { planId: string; onDone?: (
   if (done) return <span className="notif-row-cta notif-row-cta--done">Added to your network</span>;
   if (!people) return <span className="notif-row-sub">Finding who was there…</span>;
   if (people.length === 0) return <span className="notif-row-sub">No one else was marked going.</span>;
+
+  if (layout === "card") {
+    const shown = people.slice(0, 4);
+    const extra = people.length - shown.length;
+    return (
+      <div className="wrap-met">
+        <div className="wrap-met-head">
+          <span>Add the people you met</span>
+          <button type="button" className="wrap-met-all" disabled={busy || picked.length === 0} onClick={() => void save()}>
+            {busy ? "Adding…" : "Add all"}
+          </button>
+        </div>
+        <div className="wrap-met-faces">
+          {shown.map((person) => {
+            const on = picked.includes(person.id);
+            return (
+              <button
+                key={person.id}
+                type="button"
+                className={`wrap-met-person ${on ? "is-on" : ""}`}
+                aria-pressed={on}
+                onClick={() =>
+                  setPicked((current) =>
+                    current.includes(person.id) ? current.filter((id) => id !== person.id) : [...current, person.id],
+                  )
+                }
+              >
+                <Avatar
+                  seed={person.avatarSeed}
+                  style={person.avatarStyle}
+                  photoDataUrl={person.avatarPhotoDataUrl}
+                  params={person.avatarParams}
+                  name={person.firstName}
+                  size="sm"
+                />
+                <span>{person.firstName}</span>
+              </button>
+            );
+          })}
+          {extra > 0 ? <span className="wrap-met-more">+{extra}</span> : null}
+        </div>
+        {error && <div className="onboarding-error">{error}</div>}
+      </div>
+    );
+  }
 
   return (
     <div className="met-people" onClick={(e) => e.stopPropagation()}>

@@ -28,13 +28,13 @@ import {
   Download,
 } from "lucide-react";
 import { api } from "../api/http";
-import { MetPeoplePrompt } from "../components/MetPeoplePrompt";
 import { storeUrlForDevice } from "../lib/appStore";
 import { Avatar } from "../components/Avatar";
 import { EmptyCard } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { withoutMarkedDemoPlans } from "../lib/demoPlans";
-import { formatRelative } from "../lib/format";
+import { planPhotoUrl } from "../components/CoverThumb";
+import { formatPlanDate, formatRelative } from "../lib/format";
 import type { NavFromState } from "../lib/navState";
 import type { NotificationDTO, NotificationKind, PlanDTO } from "../types/shared";
 
@@ -48,7 +48,6 @@ export function NotificationsPage() {
   const { user } = useAuth();
   const [items, setItems] = useState<NotificationDTO[] | null>(null);
   const [tab, setTab] = useState<"activity" | "requests">("activity");
-  const [openedUnread, setOpenedUnread] = useState(0);
   const [openedRequestUnread, setOpenedRequestUnread] = useState(false);
   // F.8 — the empty state reads differently once you're actually plugged
   // into a plan; find out before deciding which warm line to show.
@@ -62,7 +61,6 @@ export function NotificationsPage() {
         const r = await api<{ notifications: NotificationDTO[] }>("/api/notifications");
         if (!alive) return;
         const seenAt = new Date().toISOString();
-        setOpenedUnread(r.notifications.filter((n) => n.readAt === null).length);
         setOpenedRequestUnread(
           r.notifications.some((n) => n.readAt === null && REQUEST_KINDS.has(n.kind)),
         );
@@ -105,29 +103,30 @@ export function NotificationsPage() {
     });
   }, [items]);
 
-  const unreadCount = useMemo(
-    () => (items ?? []).filter((n) => n.readAt === null).length,
-    [items],
-  );
-
   const requests = sorted.filter((n) => REQUEST_KINDS.has(n.kind));
   const activity = sorted.filter((n) => !REQUEST_KINDS.has(n.kind));
   const visible = tab === "requests" ? requests : activity;
+  const planById = useMemo(() => new Map(digestPlans.map((plan) => [plan.id, plan])), [digestPlans]);
+  const happened = activity.filter((n) => n.kind === "didThisHappen" && n.planId);
+  const catchUp = happened.length >= 2 ? happened : [];
+  const catchUpIds = new Set(catchUp.map((n) => n.id));
+  const aboutPlans = activity.filter(
+    (n) =>
+      !catchUpIds.has(n.id) &&
+      (n.kind === "didThisHappen" || n.kind === "planStillOn" || n.kind === "planHandoff"),
+  );
+  const earlier = activity.filter(
+    (n) =>
+      !catchUpIds.has(n.id) &&
+      n.kind !== "didThisHappen" &&
+      n.kind !== "planStillOn" &&
+      n.kind !== "planHandoff",
+  );
 
   function markAllRead() {
-    setOpenedUnread(0);
     setOpenedRequestUnread(false);
     setItems((prev) => prev?.map((n) => ({ ...n, readAt: n.readAt ?? new Date().toISOString() })) ?? prev);
     void api("/api/notifications/read", { method: "POST" })
-      .then(() => window.dispatchEvent(new CustomEvent("commons:notifications-changed")))
-      .catch(() => undefined);
-  }
-
-  function clearAll() {
-    setOpenedUnread(0);
-    setOpenedRequestUnread(false);
-    setItems([]);
-    void api("/api/notifications/clear", { method: "POST" })
       .then(() => window.dispatchEvent(new CustomEvent("commons:notifications-changed")))
       .catch(() => undefined);
   }
@@ -185,8 +184,10 @@ export function NotificationsPage() {
         </header>
         <div className="notif-title-row">
           <h1 className="notif-page-title">Notifications</h1>
-          {openedUnread > 0 && (
-            <span className="notif-count-badge">{openedUnread > 9 ? "9+" : openedUnread}</span>
+          {sorted.length > 0 && (
+            <button type="button" className="notif-toolbar-link" onClick={markAllRead}>
+              Mark all read
+            </button>
           )}
         </div>
       </div>
@@ -215,27 +216,6 @@ export function NotificationsPage() {
         </div>
       )}
 
-      {sorted.length > 0 && (
-        <div className="notif-toolbar">
-          <span className="notif-toolbar-count">
-            {unreadCount > 0 ? `${unreadCount} unread` : "All read"}
-          </span>
-          <div className="notif-toolbar-actions">
-            <button
-              type="button"
-              className="notif-toolbar-link"
-              disabled={unreadCount === 0}
-              onClick={markAllRead}
-            >
-              Mark all read
-            </button>
-            <button type="button" className="notif-toolbar-link notif-toolbar-link--accent" onClick={clearAll}>
-              Clear all
-            </button>
-          </div>
-        </div>
-      )}
-
       {sorted.length === 0 ? (
         <EmptyCard
           icon={<Bell size={22} strokeWidth={1.6} color="var(--muted)" />}
@@ -252,15 +232,132 @@ export function NotificationsPage() {
           {tab === "requests" ? "No requests right now." : "Nothing new in activity."}
         </p>
       ) : (
-        <section className="notif-section">
-          <div className="notif-list notif-card">
-            {visible.map((n) => (
-              <NotifRow key={n.id} item={n} digestPlans={digestPlans} onDismiss={() => dismiss(n.id)} />
-            ))}
-          </div>
-        </section>
+        tab === "requests" ? (
+          <section className="notif-section">
+            <div className="notif-list notif-card">
+              {visible.map((n) => (
+                <NotifRow key={n.id} item={n} digestPlans={digestPlans} onDismiss={() => dismiss(n.id)} />
+              ))}
+            </div>
+          </section>
+        ) : (
+          <>
+            {(catchUp.length > 0 || aboutPlans.length > 0) && (
+              <section className="notif-section">
+                <h2 className="notif-section-label">About your plans</h2>
+                {catchUp.length > 0 && (
+                  <CatchUpCard items={catchUp} planById={planById} />
+                )}
+                {aboutPlans.length > 0 && (
+                  <div className="notif-list notif-card">
+                    {aboutPlans.map((n) => (
+                      <PlanPromptRow key={n.id} item={n} plan={n.planId ? planById.get(n.planId) : undefined} />
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+            {earlier.length > 0 && (
+              <section className="notif-section">
+                <h2 className="notif-section-label">Earlier</h2>
+                <div className="notif-list notif-card">
+                  {earlier.map((n) => (
+                    <NotifRow key={n.id} item={n} digestPlans={digestPlans} onDismiss={() => dismiss(n.id)} />
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
+        )
       )}
     </main>
+  );
+}
+
+function promptKicker(kind: NotificationKind): string {
+  if (kind === "didThisHappen") return "Did it happen?";
+  if (kind === "planStillOn") return "Still on?";
+  return "It's gone quiet";
+}
+
+function titleFromBody(body: string): string {
+  return body.match(/"([^"]+)"/)?.[1] ?? body;
+}
+
+function planMeta(plan: PlanDTO | undefined, kind: NotificationKind): string {
+  if (!plan) return "";
+  const when = formatPlanDate(plan.date, {
+    isFlexibleDate: plan.isFlexibleDate,
+    isThisWeek: plan.isThisWeek,
+  });
+  const count = plan.participants.going.length;
+  if (kind === "didThisHappen") return count > 0 ? `${when} · ${count} were in` : when;
+  if (kind === "planStillOn") return count > 0 ? `${when} · ${count} in` : when;
+  return when;
+}
+
+function PlanThumb({ plan }: { plan?: PlanDTO }) {
+  const src = plan ? planPhotoUrl(plan) : null;
+  if (src) return <img className="notif-plan-thumb" src={src} alt="" />;
+  return <span className="notif-plan-thumb" aria-hidden="true" />;
+}
+
+function PlanPromptRow({
+  item,
+  plan,
+  hideKicker = false,
+}: {
+  item: NotificationDTO;
+  plan?: PlanDTO;
+  hideKicker?: boolean;
+}) {
+  const navigate = useNavigate();
+  const title = plan?.title || titleFromBody(item.body);
+  const meta = planMeta(plan, item.kind);
+  return (
+    <div className={`notif-plan-row${item.readAt === null ? " is-unread" : ""}`}>
+      <button
+        type="button"
+        className="notif-plan-open"
+        onClick={() => item.planId && navigate(`/plans/${item.planId}`, { state: { from: "notifications" } satisfies NavFromState })}
+      >
+        <PlanThumb plan={plan} />
+        <span className="notif-plan-copy">
+          {hideKicker ? null : <span className="notif-plan-kicker">{promptKicker(item.kind)}</span>}
+          <span className="notif-plan-name">{title}</span>
+          {meta ? <span className="notif-plan-meta">{meta}</span> : null}
+        </span>
+      </button>
+      {item.kind === "didThisHappen" && item.planId && <DidHappenActions planId={item.planId} />}
+      {item.kind === "planStillOn" && item.planId && <StillOnActions planId={item.planId} />}
+      {item.kind === "planHandoff" && item.planId && (
+        <Link className="notif-answer notif-answer--no" to={`/plans/new?fromPlanId=${item.planId}`}>
+          Post it yourself
+        </Link>
+      )}
+      {item.readAt === null && <span className="notif-row-unread" aria-label="Unread" />}
+    </div>
+  );
+}
+
+function CatchUpCard({
+  items,
+  planById,
+}: {
+  items: NotificationDTO[];
+  planById: Map<string, PlanDTO>;
+}) {
+  return (
+    <article className="notif-card notif-catchup">
+      <p className="notif-plan-kicker">Quick catch-up</p>
+      <h3 className="notif-catchup-title">Did these {items.length} plans happen?</h3>
+      <p className="notif-catchup-copy">A tap each. Say yes and you can invite everyone back for the next one.</p>
+      <div className="notif-list">
+        {items.map((item) => (
+          <PlanPromptRow key={item.id} item={item} plan={item.planId ? planById.get(item.planId) : undefined} hideKicker />
+        ))}
+      </div>
+    </article>
   );
 }
 
@@ -398,8 +495,6 @@ function hrefFor(n: NotificationDTO): string | null {
     return `/communities/${n.communityId}`;
   }
   // A join or interested ping on a community plan still opens the plan.
-  if (n.kind === "planHandoff" && n.planId) return `/plans/new?fromPlanId=${n.planId}`;
-  if (n.kind === "didThisHappen" || n.kind === "planStillOn") return null;
   if (n.planId) return `/plans/${n.planId}`;
   if (n.communityId) return `/communities/${n.communityId}`;
   return null;
@@ -529,14 +624,14 @@ function DidHappenActions({ planId }: { planId: string }) {
     }
   }
 
-  if (answer === "no") return <span className="notif-row-cta notif-row-cta--done">Marked as no</span>;
-  if (answer === "yes") return <MetPeoplePrompt planId={planId} />;
+  if (answer === "no") return <span className="notif-row-cta notif-row-cta--done">No, it didn't</span>;
+  if (answer === "yes") return <span className="notif-row-cta notif-row-cta--done">Yes, it happened</span>;
   return (
-    <span className="notif-row-actions" onClick={(e) => e.preventDefault()}>
-      <button type="button" className="notif-row-cta notif-row-accept" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("yes"); }}>
+    <span className="notif-row-actions">
+      <button type="button" className="notif-answer notif-answer--yes" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("yes"); }}>
         Yes
       </button>
-      <button type="button" className="notif-row-cta notif-row-decline" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("no"); }}>
+      <button type="button" className="notif-answer notif-answer--no" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("no"); }}>
         No
       </button>
     </span>
@@ -562,14 +657,14 @@ function StillOnActions({ planId }: { planId: string }) {
   }
 
   if (answer === "yes") return <span className="notif-row-cta notif-row-cta--done">Still on</span>;
-  if (answer === "no") return <span className="notif-row-cta notif-row-cta--done">It's off the feed. Anyone in it can post it.</span>;
+  if (answer === "no") return <span className="notif-row-cta notif-row-cta--done">Wrapped up</span>;
   return (
     <span className="notif-row-actions">
-      <button type="button" className="notif-row-cta notif-row-accept" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("yes"); }}>
+      <button type="button" className="notif-answer notif-answer--yes" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("yes"); }}>
         Still on
       </button>
-      <button type="button" className="notif-row-cta notif-row-decline" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("no"); }}>
-        No
+      <button type="button" className="notif-answer notif-answer--no" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); void choose("no"); }}>
+        Wrap it up
       </button>
     </span>
   );

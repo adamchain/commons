@@ -1340,7 +1340,7 @@ function HearAboutStep({
   return (
     <OnboardingShell
       title="How did you hear about COMMONS?"
-      subtitle="Required. It helps us see what's working."
+      subtitle="Optional. It helps us see what's working."
       onBack={onBack}
     >
       <div className="hear-options">
@@ -1376,12 +1376,8 @@ function HearAboutStep({
       <button
         type="button"
         className="btn-primary btn-block"
-        disabled={busy || !heardValue}
+        disabled={busy}
         onClick={async () => {
-          if (!heardValue) {
-            setError("Pick how you heard about Commons");
-            return;
-          }
           setBusy(true);
           setError(null);
           try {

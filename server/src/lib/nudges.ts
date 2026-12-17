@@ -1,6 +1,7 @@
 import {
   calendarDayFromIso,
   calendarDayInPlanZone,
+  datedPlanIsPast,
   planHasEnded,
   planStartTimestamp,
   weekdayHourInPlanZone,
@@ -426,13 +427,15 @@ const QUIET_EXPIRE_MS = 21 * 24 * 60 * 60 * 1000;
 /**
  * "Still on?" after 7 quiet days. At 21 quiet days the plan leaves the feed
  * and the people in it can post it themselves. A future date is not expired
- * out from under the host. Pinned plans stay up.
+ * out from under the host. A plan whose date has already passed only gets
+ * "Did it happen?" — never "Still on?" as well. Pinned plans stay up.
  */
 export async function runQuietPlanLifecycle(): Promise<void> {
   const now = Date.now();
   const today = calendarDayInPlanZone(new Date(now));
   for (const plan of store.listPlans()) {
     if (plan.cancelledAt || plan.expiredAt || plan.happenedOutcome || plan.feedPinnedAt) continue;
+    if (datedPlanIsPast(plan)) continue;
     const activity = lastActivityMs(plan);
     if (!activity) continue;
     const quietFor = now - activity;

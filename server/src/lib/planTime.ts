@@ -142,6 +142,19 @@ export function planEndTimestamp(plan: PlanRecord): number {
   return start + 4 * 60 * 60 * 1000;
 }
 
+/**
+ * A real date that is already over. Anytime ideas are not past.
+ * A past plan should only be asked "Did it happen?" — not "Still on?".
+ */
+export function datedPlanIsPast(plan: PlanRecord, now = new Date()): boolean {
+  if (plan.cancelledAt || plan.expiredAt) return true;
+  if (plan.isFlexibleDate && !plan.lockedAt) return false;
+  const day = (plan.date ?? "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("2099")) return false;
+  if (day < calendarDayInPlanZone(now)) return true;
+  return planHasEnded(plan, now);
+}
+
 export function planHasEnded(plan: PlanRecord, now = new Date()): boolean {
   if (plan.isFlexibleDate && !plan.lockedAt) return false;
   if (plan.isThisWeek && !plan.lockedAt) {

@@ -519,12 +519,7 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
     patch.onboardingComplete = req.body.onboardingComplete;
   }
   if (typeof req.body?.heardAbout === "string") {
-    const heard = clipAttr(req.body.heardAbout, 80) ?? "";
-    if (!heard.trim()) {
-      res.status(400).json({ error: "Tell us how you heard about Commons" });
-      return;
-    }
-    patch.heardAbout = heard;
+    patch.heardAbout = clipAttr(req.body.heardAbout, 80) ?? "";
   }
   if (typeof req.body?.invitedByName === "string") {
     patch.invitedByName = clipAttr(req.body.invitedByName, 80) ?? "";

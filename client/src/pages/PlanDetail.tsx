@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, ChevronRight, ExternalLink, Hand, Pencil, Send, UserPlus, X } from "lucide-react";
+import { ArrowLeft, Calendar, Check, ChevronRight, ExternalLink, Hand, Pencil, Send, UserPlus, X } from "lucide-react";
 import { api, parseApiError } from "../api/http";
 import { Avatar } from "../components/Avatar";
 import { IdeaCoverFallback, planPhotoUrl } from "../components/CoverThumb";
@@ -745,52 +745,30 @@ export function PlanDetailPage() {
           </div>
         )}
 
-        {isPast && (
+        {isPast && !plan.cancelledAt && (
           <div className="plan-past-actions">
-            <p className="plan-past-note">This one's a wrap. Want to run it back?</p>
-            {isHosting && !plan.happenedOutcome && (
-              <div className="did-happen-card" role="group" aria-label="Did this happen?">
-                <p className="did-happen-q">Did this happen?</p>
-                <div className="did-happen-actions">
-                  {(["yes", "no"] as const).map((outcome) => (
-                    <button
-                      key={outcome}
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => {
-                        void api(`/api/plans/${plan.id}/happened-outcome`, {
-                          method: "POST",
-                          body: JSON.stringify({ outcome }),
-                        }).then(() => load());
-                      }}
-                    >
-                      {outcome === "yes" ? "Yes" : "No"}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {isHosting ? (
+              <WrapUpCard plan={plan} onReload={() => void load()} />
+            ) : (
+              <button
+                type="button"
+                className="btn-primary btn-block plan-past-action-btn"
+                onClick={() =>
+                  navigate(`/plans/new?fromPlanId=${plan.id}`, { state: { hostAgainFrom: plan.id } })
+                }
+              >
+                <RepeatIcon />
+                Do it again
+              </button>
             )}
-            {isHosting && plan.happenedOutcome === "yes" && (
-              <p className="did-happen-saved">Saved: Yes, it happened</p>
-            )}
-            <button
-              type="button"
-              className="btn-primary btn-block plan-past-action-btn"
-              onClick={() =>
-                navigate(`/plans/new?fromPlanId=${plan.id}`, { state: { hostAgainFrom: plan.id } })
-              }
-            >
-              <RepeatIcon />
-              Do it again
-            </button>
             {canUseChat && (
               <Link
                 to={`/plans/${plan.id}/chat`}
                 state={{ from: "plan", planId: plan.id }}
-                className="btn-secondary btn-block plan-past-action-btn"
+                className="btn-secondary btn-block plan-past-action-btn wrap-chat"
               >
                 <ChatBubbleIcon />
-                Chat
+                Open the chat
               </Link>
             )}
           </div>
@@ -1335,6 +1313,99 @@ function PinIcon() {
       <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
       <circle cx="12" cy="10" r="3" />
     </svg>
+  );
+}
+
+function peopleThere(plan: PlanDTO): number {
+  const ids = new Set<string>([plan.creator.id, ...plan.participants.going.map((person) => person.id)]);
+  return ids.size;
+}
+
+function WrapUpCard({ plan, onReload }: { plan: PlanDTO; onReload: () => void }) {
+  const navigate = useNavigate();
+  const [outcome, setOutcome] = useState<"yes" | "no" | "rescheduled" | null>(plan.happenedOutcome ?? null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setOutcome(plan.happenedOutcome ?? null);
+  }, [plan.id, plan.happenedOutcome]);
+
+  const when = formatPlanDate(plan.date, {
+    isFlexibleDate: plan.isFlexibleDate,
+    isThisWeek: plan.isThisWeek,
+  });
+  const count = peopleThere(plan);
+  const there = count > 0 ? `${when} · ${count} were in` : when;
+
+  async function answer(next: "yes" | "no") {
+    if (busy) return;
+    setBusy(true);
+    setOutcome(next);
+    try {
+      await api(`/api/plans/${plan.id}/happened-outcome`, {
+        method: "POST",
+        body: JSON.stringify({ outcome: next }),
+      });
+      onReload();
+    } catch {
+      setOutcome(plan.happenedOutcome ?? null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function again() {
+    navigate(`/plans/new?fromPlanId=${plan.id}`, { state: { hostAgainFrom: plan.id } });
+  }
+
+  if (!outcome) {
+    return (
+      <section className="wrap-card" aria-label="Wrap-up">
+        <p className="wrap-kicker">Wrap-up</p>
+        <h2 className="wrap-title">Did {plan.title} happen?</h2>
+        <p className="wrap-copy">One tap. Then you can invite everyone back for the next one.</p>
+        <div className="wrap-actions">
+          <button type="button" className="btn-primary wrap-primary" disabled={busy} onClick={() => void answer("yes")}>
+            Yes, it happened
+          </button>
+          <button type="button" className="btn-secondary wrap-secondary" disabled={busy} onClick={() => void answer("no")}>
+            No, it didn't
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  if (outcome === "yes") {
+    return (
+      <section className="wrap-card" aria-label="Wrap-up">
+        <div className="wrap-confirm">
+          <span className="wrap-check" aria-hidden="true"><Check size={18} strokeWidth={2.4} /></span>
+          <div>
+            <h2 className="wrap-title">It happened</h2>
+            <p className="wrap-copy">{plan.title} · {there}</p>
+          </div>
+        </div>
+        <MetPeoplePrompt planId={plan.id} layout="card" />
+        <button type="button" className="btn-primary btn-block plan-past-action-btn" onClick={again}>
+          <RepeatIcon />
+          Do it again
+        </button>
+        <p className="wrap-fine">We'll invite everyone who was in.</p>
+      </section>
+    );
+  }
+
+  const same = count > 1 ? `the same ${count} people` : "the same people";
+  return (
+    <section className="wrap-card" aria-label="Wrap-up">
+      <h2 className="wrap-title">Not this time</h2>
+      <p className="wrap-copy">Saved. It happens to every plan sometimes.</p>
+      <p className="wrap-copy">Still want to do it? Pick a new night and we'll invite {same}.</p>
+      <button type="button" className="btn-primary btn-block plan-past-action-btn" onClick={again}>
+        <Calendar size={16} strokeWidth={2} aria-hidden="true" />
+        Pick a new night
+      </button>
+    </section>
   );
 }
 
