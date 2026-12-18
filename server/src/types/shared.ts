@@ -157,6 +157,8 @@ export interface PublicPlanDTO {
   dayLabel: string;
   hostFirstName: string;
   hostEmoji: string;
+  /** Community pill. Null when the plan isn't posted to one. */
+  communityName?: string | null;
   coverImage: string;
   description?: string;
   tags: InterestTag[];

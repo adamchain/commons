@@ -332,41 +332,50 @@ function buildTree(
       height: OG_HEIGHT,
       display: "flex",
       flexDirection: "column",
-      justifyContent: "center",
+      justifyContent: "space-between",
       background: "#F4EFE6",
-      padding: "56px 72px",
+      padding: "64px 72px",
     },
     [
-      wordmark(),
-      text(name, {
-        color: INK,
-        fontFamily: "Montserrat",
-        fontWeight: 800,
-        fontSize: 64,
-        lineHeight: 1.08,
-        letterSpacing: -1.2,
-        marginTop: 28,
-        maxHeight: 210,
-        overflow: "hidden",
-      }),
-      text(when, {
-        color: INK,
-        fontFamily: "Inter",
-        fontWeight: 600,
-        fontSize: 32,
-        marginTop: 18,
-      }),
-      ...(place
-        ? [
-            text(place, {
-              color: "#5c564e",
-              fontFamily: "Inter",
-              fontWeight: 400,
-              fontSize: 28,
-              marginTop: 8,
-            }),
-          ]
-        : []),
+      h("div", { display: "flex", flexDirection: "column" }, [
+        text(name, {
+          color: INK,
+          fontFamily: "Montserrat",
+          fontWeight: 800,
+          fontSize: 64,
+          lineHeight: 1.08,
+          letterSpacing: -1.2,
+          maxHeight: 220,
+          overflow: "hidden",
+        }),
+        text(when, {
+          color: INK,
+          fontFamily: "Inter",
+          fontWeight: 600,
+          fontSize: 32,
+          marginTop: 18,
+        }),
+        ...(place
+          ? [
+              text(place, {
+                color: "#8a8178",
+                fontFamily: "Inter",
+                fontWeight: 400,
+                fontSize: 28,
+                marginTop: 8,
+              }),
+            ]
+          : []),
+      ]),
+      {
+        type: "img",
+        props: {
+          src: wordmarkSrc(),
+          width: 168,
+          height: 53,
+          style: { width: 168, height: 53, objectFit: "contain" },
+        },
+      },
     ],
   );
 }
@@ -391,7 +400,7 @@ function cacheKey(plan: PlanRecord, going: number, interested: number): string {
     plan.cancelledAt ?? "",
   ].join("|");
   // Logged-out card no longer shows counts; keep the id-based key stable.
-  return `ogv6:${plan.id}:${fp}`;
+  return `ogv7:${plan.id}:${fp}`;
 }
 
 async function renderPlanCard(plan: PlanRecord): Promise<Buffer> {
@@ -686,7 +695,7 @@ export function injectPlanMeta(html: string, plan: PlanRecord, origin: string): 
   const description = place || "On Commons";
   const pageUrl = `${origin}/plans/${plan.id}`;
   // Cache-buster: bump when the previewed fields change so crawlers refresh.
-  const imageUrl = `${origin}/plans/${plan.id}/og-image.png?v=6&d=${encodeURIComponent(plan.date)}`;
+  const imageUrl = `${origin}/plans/${plan.id}/og-image.png?v=7&d=${encodeURIComponent(plan.date)}`;
 
   const tags = `
     <title>${esc(title)} · Commons</title>

@@ -22,15 +22,13 @@ import type { AgeRange, InterestTag, MeDTO, NetworkPromptDTO, PlanDTO } from "..
 // lib/feedFilters.ts and the reset hook in App.tsx.
 const NEARBY_MILES = 15;
 
-type WhenWindow = "all" | "today" | "tomorrow" | "week" | "month" | "anytime";
+type WhenWindow = "all" | "ideas" | "week" | "month";
 
 const WHEN_PILLS: { id: WhenWindow; label: string }[] = [
-  { id: "all", label: "All plans" },
-  { id: "today", label: "Today" },
-  { id: "tomorrow", label: "Tomorrow" },
+  { id: "all", label: "All Plans" },
+  { id: "ideas", label: "Ideas" },
   { id: "week", label: "This week" },
   { id: "month", label: "This month" },
-  { id: "anytime", label: "Anytime" },
 ];
 
 function addIsoDays(iso: string, days: number): string {
@@ -42,12 +40,10 @@ function addIsoDays(iso: string, days: number): string {
 
 function planMatchesWhen(plan: PlanDTO, window: WhenWindow, today: string): boolean {
   if (window === "all") return true;
+  if (window === "ideas") return isIdeaPlan(plan);
   const anytime = plan.isFlexibleDate || plan.date.startsWith(FLEXIBLE_DATE_PLACEHOLDER);
-  if (window === "anytime") return anytime;
   if (anytime) return false;
   const day = plan.date.slice(0, 10);
-  if (window === "today") return day === today;
-  if (window === "tomorrow") return day === addIsoDays(today, 1);
   if (window === "week") return plan.isThisWeek || (day >= today && day <= addIsoDays(today, 6));
   return day >= today && day <= addIsoDays(today, 30);
 }
@@ -515,22 +511,21 @@ export function FeedPage() {
 
         <div className="feed-divider" />
 
-        <div className="feed-when" role="tablist" aria-label="When">
-          {WHEN_PILLS.map((pill) => (
-            <button
-              key={pill.id}
-              type="button"
-              role="tab"
-              aria-selected={whenWindow === pill.id}
-              className={whenWindow === pill.id ? "is-active" : ""}
-              onClick={() => setWhenWindow(pill.id)}
-            >
-              {pill.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="feed-toolbar">
+        <div className="feed-scope">
+          <div className="feed-when" role="tablist" aria-label="Plans">
+            {WHEN_PILLS.map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                role="tab"
+                aria-selected={whenWindow === pill.id}
+                className={whenWindow === pill.id ? "is-active" : ""}
+                onClick={() => setWhenWindow(pill.id)}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             className={`feed-filter-btn ${activeFilterCount > 0 ? "is-active" : ""}`}
@@ -570,12 +565,13 @@ export function FeedPage() {
             <FeedEmptyState
               view="plans"
               hasAnyPlans={(plans?.length ?? 0) > 0}
-              hasFilters={activeFilterCount > 0 || selectedDayIso !== null}
+              hasFilters={activeFilterCount > 0 || selectedDayIso !== null || whenWindow !== "all"}
               onClearFilters={() => {
                 setSelectedTag(null);
                 setNearbyOnly(false);
                 setSelectedAgeRange(null);
                 setSelectedDayIso(null);
+                setWhenWindow("all");
                 setHideCancelled(false);
               }}
             />

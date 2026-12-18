@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Calendar, MapPin } from "lucide-react";
 import { api, parseApiError } from "../api/http";
 import { formatPhoneInput, formatPlanWhenLine, isValidPhoneInput, planHeadline } from "../lib/format";
+import { openInCommons } from "../lib/appStore";
 import { type PublicPlanDTO } from "../types/shared";
 import { LoadingScreen } from "../components/LoadingScreen";
 import { IdeaCoverFallback } from "../components/CoverThumb";
@@ -90,63 +92,92 @@ export function PublicEventPage() {
   const venue = !plan.detailsHidden && plan.locationName ? plan.locationName : null;
   const showCover = Boolean(plan.coverImage) && !coverFailed;
 
+  const goingLabel = `${plan.goingCount} going`;
+
   return (
     <div className="public-event">
-      <div className="public-event-card">
-        <div className={`public-event-hero ${showCover ? "" : "public-event-hero--empty"}`}>
-          {showCover ? (
-            <img
-              className="public-event-hero-img"
-              src={plan.coverImage}
-              alt=""
-              referrerPolicy="no-referrer"
-              onError={() => setCoverFailed(true)}
-            />
-          ) : (
-            <IdeaCoverFallback seed={plan.id} />
-          )}
-        </div>
-
-        <div className="public-event-body">
+      <div className="public-event-frame">
+        <header className="public-event-top">
           <img className="public-event-wordmark" src={wordmark} alt="Commons" />
+          <button type="button" className="public-event-app" onClick={() => openInCommons(`/plans/${plan.id}`)}>
+            Open in the app
+          </button>
+        </header>
 
-          <h1 className="public-event-title">{planHeadline(plan.title)}</h1>
-          <div className="public-event-meta">{whenLine}</div>
-          {venue ? <div className="public-event-meta">{venue}</div> : null}
-          {plan.description ? <p className="public-event-meta">{plan.description}</p> : null}
-          <div className="public-event-host">
-            {plan.hostFirstName}
-            {plan.goingCount > 0 ? ` · ${plan.goingCount} going` : ""}
+        <article className="public-event-card">
+          <div className={`public-event-hero ${showCover ? "" : "public-event-hero--empty"}`}>
+            {showCover ? (
+              <img
+                className="public-event-hero-img"
+                src={plan.coverImage}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={() => setCoverFailed(true)}
+              />
+            ) : (
+              <IdeaCoverFallback seed={plan.id} />
+            )}
           </div>
 
-          {plan.cancelled ? (
-            <div className="public-event-cancelled">This plan was cancelled by the host.</div>
-          ) : askPhone ? (
-            <div className="public-event-join">
-              <label className="public-event-join-label">Enter your number to RSVP</label>
-              <input
-                className="onboarding-input"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                placeholder="(555) 555-0100"
-                value={phoneNumber}
-                onChange={(e) => setPhoneNumber(formatPhoneInput(e.target.value))}
-                onKeyDown={(e) => e.key === "Enter" && join()}
-              />
-              {error && <div className="onboarding-error">{error}</div>}
-              <button className="btn-primary btn-block" disabled={busy || !isValidPhoneInput(phoneNumber)} onClick={join}>
-                {busy ? "Sending…" : "Join this plan"}
-              </button>
+          <div className="public-event-body">
+            {plan.communityName ? <span className="public-event-community">{plan.communityName}</span> : null}
+            <h1 className="public-event-title">{planHeadline(plan.title)}</h1>
+            <div className="public-event-line">
+              <Calendar size={16} strokeWidth={1.8} aria-hidden="true" />
+              <span>{whenLine}</span>
             </div>
-          ) : (
-            <div className="public-event-join">
+            {venue ? (
+              <div className="public-event-line">
+                <MapPin size={16} strokeWidth={1.8} aria-hidden="true" />
+                <span>{venue}</span>
+              </div>
+            ) : null}
+            <div className="public-event-people">
+              <span className="public-event-avatars" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              <span>
+                Hosted by {plan.hostFirstName} · {goingLabel}
+              </span>
+            </div>
+            {plan.description ? <p className="public-event-desc">{plan.description}</p> : null}
+            {plan.cancelled ? <div className="public-event-cancelled">This plan was cancelled by the host.</div> : null}
+          </div>
+        </article>
+
+        {!plan.cancelled && (
+          <div className="public-event-join">
+            {askPhone ? (
+              <>
+                <label className="public-event-join-label">Enter your number to RSVP</label>
+                <input
+                  className="onboarding-input"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  placeholder="(555) 555-0100"
+                  value={phoneNumber}
+                  onChange={(e) => setPhoneNumber(formatPhoneInput(e.target.value))}
+                  onKeyDown={(e) => e.key === "Enter" && join()}
+                />
+                {error && <div className="onboarding-error">{error}</div>}
+                <button className="btn-primary btn-block" disabled={busy || !isValidPhoneInput(phoneNumber)} onClick={join}>
+                  {busy ? "Sending…" : "Join this plan"}
+                </button>
+              </>
+            ) : (
               <button type="button" className="btn-primary btn-block" onClick={() => setAskPhone(true)}>
                 Join this plan
               </button>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
+
+        <p className="public-event-foot">
+          COMMONS is a plans and communities app for women in Philly. Free on iPhone and web.
+        </p>
       </div>
     </div>
   );

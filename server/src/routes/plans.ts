@@ -324,6 +324,11 @@ plansRouter.get("/:id/public", (req, res) => {
     dayLabel: planDayLabel(plan),
     hostFirstName: store.findUserById(plan.creatorId)?.firstName?.trim() || "A host",
     hostEmoji: plan.hostEmoji || "✨",
+    communityName: detailsHidden
+      ? null
+      : plan.communityId
+        ? store.findCommunityById(plan.communityId)?.name ?? null
+        : null,
     coverImage: detailsHidden ? "" : coverUrlFor(plan),
     description: detailsHidden ? undefined : plan.description,
     tags: [],

@@ -6,7 +6,7 @@ import { getPublicWebOrigin } from "../lib/platform";
 import { getActiveInviteCode } from "../lib/inviteCode";
 import { BottomSheet } from "./ui/BottomSheet";
 import { API_BASE, mediaSrc } from "../api/http";
-import { formatPlanDate, formatVenueName, planHeadline } from "../lib/format";
+import { formatPlanDate, formatPlanTime, formatVenueName, planHeadline } from "../lib/format";
 import { IdeaCoverFallback } from "./CoverThumb";
 import wordmark from "../assets/wordmark.png";
 
@@ -147,10 +147,15 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
   ];
 
   const storyPhoto = plan.flyerDataUrl || plan.flyerLinkPreview?.image || null;
-  const storyWhen = formatPlanDate(plan.date, {
+  const storyDay = formatPlanDate(plan.date, {
     isFlexibleDate: plan.isFlexibleDate,
     isThisWeek: plan.isThisWeek,
   });
+  const storyTime =
+    plan.isFlexibleTime || !plan.time?.trim() || plan.time === "Flexible"
+      ? ""
+      : formatPlanTime(plan.time, false);
+  const storyWhen = [storyDay, storyTime].filter(Boolean).join(" · ");
   const storyPlace = plan.isFlexibleLocation
     ? "Flexible"
     : formatVenueName(plan.location?.name) || "Flexible";
@@ -159,27 +164,32 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
     return (
       <BottomSheet onClose={onClose} labelledBy="share-sheet-title">
         <div id="share-sheet-title" className="sheet-title">Instagram Story</div>
-        <div className={`story-card story-card--${storyBackdrop}`}>
+        <div className={`story-stage story-stage--${storyBackdrop}`}>
           {storyBackdrop === "cover" && storyPhoto && (
             <>
-              <img className="story-card-bg" src={mediaSrc(storyPhoto) ?? storyPhoto} alt="" />
-              <span className="story-card-scrim" aria-hidden="true" />
+              <img className="story-stage-bg" src={mediaSrc(storyPhoto) ?? storyPhoto} alt="" />
+              <span className="story-stage-scrim" aria-hidden="true" />
             </>
           )}
-          {storyPhoto ? (
-            <img className="story-card-cover" src={mediaSrc(storyPhoto) ?? storyPhoto} alt="" />
-          ) : (
-            <span className="story-card-cover story-card-cover--fallback">
-              <IdeaCoverFallback seed={plan.id} />
-            </span>
-          )}
-          <p className="story-card-kicker">{isOwn ? "I'm hosting" : "I'm going"}</p>
-          <p className="story-card-title">{planHeadline(plan.title)}</p>
-          <p className="story-card-meta">
-            {storyWhen} · {storyPlace}
-          </p>
-          <img className="story-card-logo" src={wordmark} alt="Commons" />
-          <p className="story-card-cta">Come with me</p>
+          <div className="story-sticker">
+            {storyPhoto ? (
+              <img className="story-sticker-cover" src={mediaSrc(storyPhoto) ?? storyPhoto} alt="" />
+            ) : (
+              <span className="story-sticker-cover story-sticker-cover--fallback">
+                <IdeaCoverFallback seed={plan.id} />
+              </span>
+            )}
+            <div className="story-sticker-body">
+              <p className="story-sticker-kicker">{isOwn ? "I'm hosting" : "I'm going"}</p>
+              <p className="story-sticker-title">{planHeadline(plan.title)}</p>
+              <p className="story-sticker-when">{storyWhen}</p>
+              <p className="story-sticker-place">{storyPlace}</p>
+              <div className="story-sticker-foot">
+                <img className="story-sticker-logo" src={wordmark} alt="Commons" />
+                <span>Come with me</span>
+              </div>
+            </div>
+          </div>
         </div>
         <div className="story-picks" role="group" aria-label="Story background">
           <button
