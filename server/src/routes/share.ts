@@ -5,10 +5,9 @@
 // every shared plan or community link would preview as the generic Commons card.
 // This module gives each plan and live community its own preview:
 //
-//   • GET /plans/:id/og-image.png  — a 1200×630 card rendered from the real
-//     event (cover photo, title, date, place, host) with a LIVE
-//     "N going · M interested" badge. satori (layout → SVG) + resvg (→ PNG),
-//     no headless browser.
+//   • GET /plans/:id/og-image.png  — a 1200×630 crop of the plan cover, or a
+//     cream card (name, date, place, logo) when the plan has no photo.
+//     satori (layout → SVG) + resvg (→ PNG), no headless browser.
 //   • injectPlanMeta(html, …)      — rewrites the SPA's OG/Twitter/<title> tags
 //     with plan-specific values so the crawler reads them. Real users still get
 //     the same HTML and the SPA boots normally on top.
@@ -130,9 +129,17 @@ async function fetchImageDataUri(src: string): Promise<string | null> {
   }
 }
 
-/** Fetch a remote/curated cover and inline it as a data URI. Returns null on failure. */
+/** Host photo only. A plan with no flyer previews as the cream card, not stock art. */
+function hostCoverUrl(plan: PlanRecord): string {
+  if (plan.hideDetailsUntilJoined) return "";
+  if (plan.flyerDataUrl) return plan.flyerDataUrl;
+  if (plan.flyerLinkPreview?.image) return plan.flyerLinkPreview.image;
+  return "";
+}
+
+/** Fetch the host cover and inline it as a data URI. Returns null when there isn't one. */
 async function coverDataUri(plan: PlanRecord): Promise<string | null> {
-  return fetchImageDataUri(coverUrlFor(plan));
+  return fetchImageDataUri(hostCoverUrl(plan));
 }
 
 // ---- Text helpers ----------------------------------------------------------
@@ -156,14 +163,6 @@ function formatTime(time: string, isFlexible: boolean | undefined): string {
   const ampm = h >= 12 ? "PM" : "AM";
   const hour12 = h % 12 === 0 ? 12 : h % 12;
   return `${hour12}:${mStr.padStart(2, "0")} ${ampm}`;
-}
-
-function countBadge(going: number, interested: number): string {
-  if (going === 0 && interested === 0) return "Be the first to join";
-  const parts: string[] = [];
-  if (going > 0) parts.push(`${going} going`);
-  if (interested > 0) parts.push(`${interested} interested`);
-  return parts.join("  ·  ");
 }
 
 // Satori has no emoji glyphs in Inter/Montserrat — missing graphemes render as
@@ -279,102 +278,96 @@ function statPill(label: string): El {
   );
 }
 
-function goingPill(going: number, interested: number): El {
-  return statPill(countBadge(going, interested));
+function previewWhen(plan: PlanRecord): { day: string; time: string; place: string } {
+  const detailsHidden = plan.hideDetailsUntilJoined === true;
+  const day = planDayLabel(plan) || formatDate(plan.date, plan);
+  const timeOpen = detailsHidden || plan.isFlexibleTime || !plan.time?.trim() || plan.time === "Flexible";
+  const time = timeOpen ? "" : formatTime(plan.time, false);
+  const place = detailsHidden
+    ? ""
+    : plan.isFlexibleLocation || !plan.location?.name?.trim()
+      ? "Flexible"
+      : plan.location.name.trim();
+  return { day, time, place };
+}
+
+/** Title line in a text preview: plan name, then date and time. */
+export function previewTitle(plan: PlanRecord): string {
+  const name = titleCase(splitPlanTitle(plan.title).title);
+  const { day, time } = previewWhen(plan);
+  return [name, day, time].filter(Boolean).join(" · ");
 }
 
 function buildTree(
   plan: PlanRecord,
   cover: string | null,
-  counts: { going: number; interested: number },
+  _counts: { going: number; interested: number },
 ): El {
-  // Logged-out card: neighborhood + day only (day only for a private plan).
-  // Never the time, venue, host, or headcount.
-  const detailsHidden = plan.hideDetailsUntilJoined === true;
-  const hoodName = store.findNeighborhoodById(plan.neighborhoodId)?.name ?? "";
-  const subLine = (detailsHidden ? [planDayLabel(plan)] : [hoodName, planDayLabel(plan)])
-    .filter(Boolean)
-    .join("  ·  ");
-
-  const layers: unknown[] = [];
-
-  // A private plan's cover can give away the venue — fall back to the gradient.
-  if (detailsHidden) cover = null;
-
-  // Background: cover photo, warm idea gradient, or brand gradient if none loaded.
+  // A cover fills the card crop. The name, date, and time live in the link title.
   if (cover) {
-    layers.push({
-      type: "img",
-      props: {
-        src: cover,
-        width: OG_WIDTH,
-        height: OG_HEIGHT,
-        style: { position: "absolute", top: 0, left: 0, width: OG_WIDTH, height: OG_HEIGHT, objectFit: "cover" },
-      },
-    });
-  } else {
-    const idea = plan.planKind === "looking_for" && !plan.lockedAt;
-    layers.push(
-      h("div", {
-        position: "absolute", top: 0, left: 0, width: OG_WIDTH, height: OG_HEIGHT,
-        background: idea
-          ? "linear-gradient(145deg, #f7ead4 0%, #f3dcc8 46%, #efd0d0 100%)"
-          : "linear-gradient(135deg, #1A1A2E 0%, #C13B3B 100%)",
-      })
+    return h(
+      "div",
+      { width: OG_WIDTH, height: OG_HEIGHT, display: "flex", background: "#111", overflow: "hidden" },
+      [
+        {
+          type: "img",
+          props: {
+            src: cover,
+            width: OG_WIDTH,
+            height: OG_HEIGHT,
+            style: { width: OG_WIDTH, height: OG_HEIGHT, objectFit: "cover" },
+          },
+        },
+      ],
     );
   }
 
-  // Legibility scrim.
-  layers.push(
-    h("div", {
-      position: "absolute", top: 0, left: 0, width: OG_WIDTH, height: OG_HEIGHT,
-      background: "linear-gradient(180deg, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.05) 40%, rgba(0,0,0,0.78) 100%)",
-    })
-  );
-
-  // Top: wordmark with no plate, so the cover shows through.
-  layers.push(
-    h(
-      "div",
-      {
-        position: "absolute", top: 40, left: 48, right: 48, display: "flex",
-        alignItems: "center",
-      },
-      [wordmark()],
-    )
-  );
-
-  // Bottom content block.
-  const bottom: unknown[] = [
-    text(titleCase(splitPlanTitle(plan.title).title), {
-      color: "#fff", fontFamily: "Montserrat", fontWeight: 800, fontSize: 64,
-      lineHeight: 1.08, letterSpacing: -1.2, maxHeight: 210, overflow: "hidden",
-      textShadow: "0 3px 18px rgba(0,0,0,0.45)",
-    }),
-    text(subLine, {
-      color: "rgba(255,255,255,0.9)", fontFamily: "Inter", fontWeight: 600, fontSize: 28,
-      marginTop: 16, textShadow: "0 2px 10px rgba(0,0,0,0.5)",
-    }),
-    text("Join Commons to see details", {
-      color: "rgba(255,255,255,0.72)", fontFamily: "Inter", fontWeight: 400, fontSize: 24, marginTop: 8,
-    }),
-  ];
-
-  layers.push(
-    h(
-      "div",
-      {
-        position: "absolute", left: 56, right: 56, bottom: 52,
-        display: "flex", flexDirection: "column",
-      },
-      bottom
-    )
-  );
-
+  const name = titleCase(splitPlanTitle(plan.title).title);
+  const { day, time, place } = previewWhen(plan);
+  const when = [day, time].filter(Boolean).join(" · ");
   return h(
     "div",
-    { width: OG_WIDTH, height: OG_HEIGHT, display: "flex", position: "relative", background: "#111" },
-    layers
+    {
+      width: OG_WIDTH,
+      height: OG_HEIGHT,
+      display: "flex",
+      flexDirection: "column",
+      justifyContent: "center",
+      background: "#F4EFE6",
+      padding: "56px 72px",
+    },
+    [
+      wordmark(),
+      text(name, {
+        color: INK,
+        fontFamily: "Montserrat",
+        fontWeight: 800,
+        fontSize: 64,
+        lineHeight: 1.08,
+        letterSpacing: -1.2,
+        marginTop: 28,
+        maxHeight: 210,
+        overflow: "hidden",
+      }),
+      text(when, {
+        color: INK,
+        fontFamily: "Inter",
+        fontWeight: 600,
+        fontSize: 32,
+        marginTop: 18,
+      }),
+      ...(place
+        ? [
+            text(place, {
+              color: "#5c564e",
+              fontFamily: "Inter",
+              fontWeight: 400,
+              fontSize: 28,
+              marginTop: 8,
+            }),
+          ]
+        : []),
+    ],
   );
 }
 
@@ -390,12 +383,15 @@ function cacheKey(plan: PlanRecord, going: number, interested: number): string {
     plan.neighborhoodId,
     plan.hideDetailsUntilJoined ? "hidden" : "",
     plan.flyerDataUrl ? `f${plan.flyerDataUrl.length}` : plan.flyerLinkPreview?.image ?? "",
+    plan.time ?? "",
+    plan.isFlexibleTime ? "flex-time" : "",
+    plan.isFlexibleLocation ? "flex-place" : plan.location?.name ?? "",
     plan.planKind ?? "",
     plan.lockedAt ?? "",
     plan.cancelledAt ?? "",
   ].join("|");
   // Logged-out card no longer shows counts; keep the id-based key stable.
-  return `ogv5:${plan.id}:${fp}`;
+  return `ogv6:${plan.id}:${fp}`;
 }
 
 async function renderPlanCard(plan: PlanRecord): Promise<Buffer> {
@@ -685,18 +681,12 @@ function esc(s: string): string {
  * ones just before the closing head tag. `origin` is the absolute public base.
  */
 export function injectPlanMeta(html: string, plan: PlanRecord, origin: string): string {
-  const title = titleCase(splitPlanTitle(plan.title).title);
-  // A link preview is seen by people who aren't logged in — never leak the time,
-  // address, or headcount. Show only neighborhood + day, and for a private plan
-  // just the day. They join Commons to see the rest.
-  const detailsHidden = plan.hideDetailsUntilJoined === true;
-  const hoodName = store.findNeighborhoodById(plan.neighborhoodId)?.name ?? "";
-  const day = planDayLabel(plan);
-  const descParts = (detailsHidden ? [day] : [hoodName, day]).filter(Boolean);
-  const description = `${[...descParts, "Join Commons to see details"].join(" · ")}.`;
+  const title = previewTitle(plan);
+  const { place } = previewWhen(plan);
+  const description = place || "On Commons";
   const pageUrl = `${origin}/plans/${plan.id}`;
-  // Cache-buster: bump when the previewed fields (date) change so crawlers refresh.
-  const imageUrl = `${origin}/plans/${plan.id}/og-image.png?v=5&d=${encodeURIComponent(plan.date)}`;
+  // Cache-buster: bump when the previewed fields change so crawlers refresh.
+  const imageUrl = `${origin}/plans/${plan.id}/og-image.png?v=6&d=${encodeURIComponent(plan.date)}`;
 
   const tags = `
     <title>${esc(title)} · Commons</title>

@@ -1,0 +1,1 @@
+import{Nt as e}from"./index-DwGfEj1A.js";import{r as t,t as n}from"./photoPicker-BtP-Q9ix.js";var r=1024,i=.85;async function a(a){return e()?n({maxPx:r,quality:i}):a?t(a,r,i):null}export{a as t};

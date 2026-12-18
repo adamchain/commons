@@ -5,8 +5,10 @@ import { withJoinChannel } from "../lib/attribution";
 import { getPublicWebOrigin } from "../lib/platform";
 import { getActiveInviteCode } from "../lib/inviteCode";
 import { BottomSheet } from "./ui/BottomSheet";
-import { API_BASE } from "../api/http";
-import { planHeadline } from "../lib/format";
+import { API_BASE, mediaSrc } from "../api/http";
+import { formatPlanDate, formatVenueName, planHeadline } from "../lib/format";
+import { IdeaCoverFallback } from "./CoverThumb";
+import wordmark from "../assets/wordmark.png";
 
 /** Card images use the public site. The API host is a Railway URL, and that
  *  host is what iMessage has been previewing. */
@@ -21,7 +23,8 @@ function sharePreviewOrigin(): string {
 // real cover art, live "N going · M interested" count and all.
 export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; isOwn?: boolean; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
-  const [igCopied, setIgCopied] = useState(false);
+  const [storyOpen, setStoryOpen] = useState(false);
+  const [storyBackdrop, setStoryBackdrop] = useState<"cream" | "cover">("cream");
   const [imgFailed, setImgFailed] = useState(false);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
 
@@ -70,33 +73,37 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
   }
 
   async function copyLink() {
+    const ok = await copyText(url);
+    if (!ok) {
+      window.prompt("Copy this link", url);
+      return;
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  }
+
+  async function copyText(value: string): Promise<boolean> {
     try {
-      await Clipboard.write({ string: url });
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      await Clipboard.write({ string: value });
+      return true;
     } catch {
       try {
-        await navigator.clipboard.writeText(url);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        await navigator.clipboard.writeText(value);
+        return true;
       } catch {
-        window.prompt("Copy this link", url);
+        return false;
       }
     }
   }
 
-  // Instagram has no web share-intent URL that accepts prefilled text/links —
-  // copy the link and hand off to the app so it can be pasted into a Story,
-  // DM, or bio. Best-effort deep link; silently no-ops if IG isn't installed.
-  async function shareToInstagram() {
-    try {
-      await navigator.clipboard.writeText(withJoinChannel(url, "instagram"));
-    } catch {
-      /* clipboard unavailable — the deep link still opens the app */
-    }
-    setIgCopied(true);
-    setTimeout(() => setIgCopied(false), 2200);
-    window.location.href = "instagram://app";
+  /** Copy the link for the Story sticker, then show the card she picks. */
+  async function openStory() {
+    await copyText(withJoinChannel(url, "instagram"));
+    setStoryOpen(true);
+  }
+
+  function openInstagram() {
+    window.location.href = "instagram://story-camera";
   }
 
   const channels: { key: string; label: string; icon: ReactNode; onClick: () => void }[] = [
@@ -108,9 +115,9 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
     },
     {
       key: "instagram",
-      label: igCopied ? "Link copied!" : "Instagram",
+      label: "Instagram Story",
       icon: <InstagramIcon />,
-      onClick: () => void shareToInstagram(),
+      onClick: () => void openStory(),
     },
     {
       key: "whatsapp",
@@ -138,6 +145,68 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
         ),
     },
   ];
+
+  const storyPhoto = plan.flyerDataUrl || plan.flyerLinkPreview?.image || null;
+  const storyWhen = formatPlanDate(plan.date, {
+    isFlexibleDate: plan.isFlexibleDate,
+    isThisWeek: plan.isThisWeek,
+  });
+  const storyPlace = plan.isFlexibleLocation
+    ? "Flexible"
+    : formatVenueName(plan.location?.name) || "Flexible";
+
+  if (storyOpen) {
+    return (
+      <BottomSheet onClose={onClose} labelledBy="share-sheet-title">
+        <div id="share-sheet-title" className="sheet-title">Instagram Story</div>
+        <div className={`story-card story-card--${storyBackdrop}`}>
+          {storyBackdrop === "cover" && storyPhoto && (
+            <>
+              <img className="story-card-bg" src={mediaSrc(storyPhoto) ?? storyPhoto} alt="" />
+              <span className="story-card-scrim" aria-hidden="true" />
+            </>
+          )}
+          {storyPhoto ? (
+            <img className="story-card-cover" src={mediaSrc(storyPhoto) ?? storyPhoto} alt="" />
+          ) : (
+            <span className="story-card-cover story-card-cover--fallback">
+              <IdeaCoverFallback seed={plan.id} />
+            </span>
+          )}
+          <p className="story-card-kicker">{isOwn ? "I'm hosting" : "I'm going"}</p>
+          <p className="story-card-title">{planHeadline(plan.title)}</p>
+          <p className="story-card-meta">
+            {storyWhen} · {storyPlace}
+          </p>
+          <img className="story-card-logo" src={wordmark} alt="Commons" />
+          <p className="story-card-cta">Come with me</p>
+        </div>
+        <div className="story-picks" role="group" aria-label="Story background">
+          <button
+            type="button"
+            className={`story-pick${storyBackdrop === "cream" ? " is-on" : ""}`}
+            onClick={() => setStoryBackdrop("cream")}
+          >
+            Cream
+          </button>
+          <button
+            type="button"
+            className={`story-pick${storyBackdrop === "cover" ? " is-on" : ""}`}
+            onClick={() => setStoryBackdrop("cover")}
+          >
+            Cover
+          </button>
+        </div>
+        <p className="share-preview-caption">Link copied. Add it as a sticker in Instagram.</p>
+        <button type="button" className="share-primary-btn" onClick={openInstagram}>
+          Open Instagram
+        </button>
+        <button type="button" className="btn-link sheet-cancel" onClick={() => setStoryOpen(false)}>
+          Back
+        </button>
+      </BottomSheet>
+    );
+  }
 
   return (
     <BottomSheet onClose={onClose} labelledBy="share-sheet-title">

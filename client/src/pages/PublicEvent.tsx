@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, parseApiError } from "../api/http";
 import { formatPhoneInput, formatPlanWhenLine, isValidPhoneInput, planHeadline } from "../lib/format";
-import { openInCommons } from "../lib/appStore";
 import { type PublicPlanDTO } from "../types/shared";
 import { LoadingScreen } from "../components/LoadingScreen";
 import { IdeaCoverFallback } from "../components/CoverThumb";
@@ -21,6 +20,7 @@ export function PublicEventPage() {
   const [plan, setPlan] = useState<PublicPlanDTO | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
+  const [askPhone, setAskPhone] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,31 +105,23 @@ export function PublicEventPage() {
           ) : (
             <IdeaCoverFallback seed={plan.id} />
           )}
-          <span className="public-event-hero-badge" aria-hidden="true">
-            {plan.hostEmoji || "✨"}
-          </span>
         </div>
 
         <div className="public-event-body">
-          <div className="public-event-brand">
-            <img className="public-event-wordmark" src={wordmark} alt="Commons" />
-            <span className="public-event-invited">You're invited</span>
-          </div>
+          <img className="public-event-wordmark" src={wordmark} alt="Commons" />
 
           <h1 className="public-event-title">{planHeadline(plan.title)}</h1>
           <div className="public-event-meta">{whenLine}</div>
           {venue ? <div className="public-event-meta">{venue}</div> : null}
-          {plan.neighborhoodName ? (
-            <div className="public-event-meta">{plan.neighborhoodName}</div>
-          ) : null}
-
-          {plan.detailsHidden ? (
-            <div className="public-event-attendance">Join Commons to see details</div>
-          ) : null}
+          {plan.description ? <p className="public-event-meta">{plan.description}</p> : null}
+          <div className="public-event-host">
+            {plan.hostFirstName}
+            {plan.goingCount > 0 ? ` · ${plan.goingCount} going` : ""}
+          </div>
 
           {plan.cancelled ? (
             <div className="public-event-cancelled">This plan was cancelled by the host.</div>
-          ) : (
+          ) : askPhone ? (
             <div className="public-event-join">
               <label className="public-event-join-label">Enter your number to RSVP</label>
               <input
@@ -144,14 +136,14 @@ export function PublicEventPage() {
               />
               {error && <div className="onboarding-error">{error}</div>}
               <button className="btn-primary btn-block" disabled={busy || !isValidPhoneInput(phoneNumber)} onClick={join}>
-                {busy ? "Sending…" : "Join & RSVP"}
+                {busy ? "Sending…" : "Join this plan"}
               </button>
-              <button type="button" className="public-event-open" onClick={() => openInCommons(`/plans/${plan.id}`)}>
-                Open in COMMONS
+            </div>
+          ) : (
+            <div className="public-event-join">
+              <button type="button" className="btn-primary btn-block" onClick={() => setAskPhone(true)}>
+                Join this plan
               </button>
-              <p className="onboarding-fineprint">
-                We&apos;ll text a code. No app yet? Open in COMMONS sends you to the store.
-              </p>
             </div>
           )}
         </div>

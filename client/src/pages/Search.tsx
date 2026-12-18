@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Search } from "lucide-react";
 import { api } from "../api/http";
+import { PlanCoverThumb, planPhotoUrl } from "../components/CoverThumb";
 import { withoutMarkedDemoPlans } from "../lib/demoPlans";
 import { formatPlanDate } from "../lib/format";
+import { isIdeaPlan } from "../lib/planTime";
 import type { PlanDTO, SearchResultsDTO } from "../types/shared";
 
 const DEBOUNCE_MS = 250;
@@ -102,9 +104,16 @@ export function SearchPage() {
           {plans.map((plan) => (
             <li key={plan.id}>
               <Link to={`/plans/${plan.id}`} state={{ from: "search" }} className="search-event-row">
-                <span className="search-event-name">{plan.title}</span>
-                <span className="search-event-meta">
-                  {formatPlanDate(plan.date, { isFlexibleDate: plan.isFlexibleDate, isThisWeek: plan.isThisWeek })}
+                <PlanCoverThumb
+                  planId={plan.id}
+                  flyerDataUrl={planPhotoUrl(plan)}
+                  isIdea={isIdeaPlan(plan)}
+                />
+                <span className="search-event-copy">
+                  <span className="search-event-name">{plan.title}</span>
+                  <span className="search-event-meta">
+                    {formatPlanDate(plan.date, { isFlexibleDate: plan.isFlexibleDate, isThisWeek: plan.isThisWeek })}
+                  </span>
                 </span>
               </Link>
             </li>
