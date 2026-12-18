@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Bell, Settings } from "lucide-react";
+import { Bell, Search, Settings } from "lucide-react";
 import wordmark from "../assets/wordmark.png";
 import { api } from "../api/http";
 import { Avatar } from "./Avatar";
@@ -35,6 +35,7 @@ export function TopBar() {
     pathname.startsWith("/settings") ||
     pathname.startsWith("/forums/") ||
     pathname.startsWith("/notifications") ||
+    pathname.startsWith("/search") ||
     /^\/plans\/[^/]+(\/chat)?$/.test(pathname) ||
     /^\/plans\/[^/]+\/edit$/.test(pathname) ||
     /^\/communities\/[^/]+(\/.*)?$/.test(pathname) ||
@@ -90,6 +91,9 @@ export function TopBar() {
         <img src={wordmark} alt="COMMONS" className="top-bar-brand-img" />
       </Link>
       <div className="top-bar-actions">
+        <Link to="/search" className="top-bar-icon-btn" aria-label="Search events">
+          <Search size={22} strokeWidth={1.7} />
+        </Link>
         <Link
           to="/notifications"
           className="top-bar-icon-btn"

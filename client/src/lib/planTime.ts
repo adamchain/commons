@@ -13,6 +13,28 @@ export function thisWeekAnchorDate(now: Date = new Date()): string {
   return `${y}-${m}-${day}`;
 }
 
+/** Saturday of the calendar week that contains `isoDay`, or that day when it is already Saturday. */
+export function saturdayOnOrAfter(isoDay: string): string {
+  const day = isoDay.slice(0, 10);
+  const [y, m, d] = day.split("-").map(Number);
+  if (!y || !m || !d) return day;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + (6 - dt.getUTCDay()));
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * When a "This week" plan actually ends. The stored date is only a sort anchor
+ * and older posts saved the day they were created, which made the week look
+ * over a few days early.
+ */
+export function thisWeekEndDay(plan: { date: string; createdAt?: string | null }): string {
+  const stored = plan.date.slice(0, 10);
+  const created = plan.createdAt ? planZoneDay(plan.createdAt) : "";
+  const base = created && created > stored ? created : stored;
+  return saturdayOnOrAfter(base);
+}
+
 /** Mirror of server `planTime.ts` — kept in sync. Used for client-side "happened"
  *  treatment on cards and other lifecycle gates without needing a server round-trip. */
 
@@ -93,7 +115,7 @@ export function planEndTimestamp(plan: PlanDTO): number {
 export function planHasEnded(plan: PlanDTO, now: Date = new Date()): boolean {
   if (plan.isFlexibleDate && !plan.lockedAt) return false;
   if (plan.isThisWeek && !plan.lockedAt) {
-    const weekEnd = zonedTimestamp(plan.date.slice(0, 10), "23:59:59");
+    const weekEnd = zonedTimestamp(thisWeekEndDay(plan), "23:59:59");
     return weekEnd < now.getTime();
   }
   return planEndTimestamp(plan) < now.getTime();
@@ -137,7 +159,7 @@ export function planBelongsInPast(plan: PlanDTO, now: Date = new Date()): boolea
 export function planFeedHasPassed(plan: PlanDTO, now: Date = new Date()): boolean {
   if (plan.isFlexibleDate && !plan.lockedAt) return false;
   if (plan.isThisWeek && !plan.lockedAt) {
-    const weekEnd = zonedTimestamp(plan.date.slice(0, 10), "23:59:59");
+    const weekEnd = zonedTimestamp(thisWeekEndDay(plan), "23:59:59");
     return weekEnd < now.getTime();
   }
   const day = plan.date.slice(0, 10);

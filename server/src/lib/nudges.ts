@@ -4,6 +4,7 @@ import {
   datedPlanIsPast,
   planHasEnded,
   planStartTimestamp,
+  thisWeekEndDay,
   weekdayHourInPlanZone,
 } from "./planTime.js";
 import { demoPlanHiddenFrom } from "./feedScope.js";
@@ -336,26 +337,29 @@ function daysAfter(fromDay: string, toDay: string): number {
   return Math.round((end - start) / (24 * 60 * 60 * 1000));
 }
 
-/** Day the "did it happen" question is about. Flexible plans use the latest join, not a missing clock. */
+/**
+ * Day the "did it happen" question is about.
+ * Anytime plans have no event day — a join or a co-host is not one.
+ * This-week plans wait until that Saturday, not the day they were posted.
+ */
 function didHappenAnchorDay(plan: PlanRecord): string | null {
-  if (plan.isFlexibleDate && !plan.lockedAt) {
-    const joins = store
-      .listParticipationsForPlan(plan.id)
-      .filter((p) => p.state === "going" && p.userId !== plan.creatorId)
-      .map((p) => p.updatedAt)
-      .sort();
-    const latest = joins.at(-1);
-    if (!latest) return null;
-    return calendarDayFromIso(latest);
+  if (plan.isFlexibleDate && !plan.lockedAt) return null;
+  if (plan.isThisWeek && !plan.lockedAt) {
+    const end = thisWeekEndDay(plan);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(end) || end.startsWith("2099")) return null;
+    return end;
   }
+  if (!planHasEnded(plan)) return null;
   const day = plan.date.slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("2099")) return null;
+  const posted = calendarDayFromIso(plan.createdAt);
+  if (posted && day < posted) return null;
   return day;
 }
 
 /**
- * "Did this happen?" the morning after, including flexible plans.
- * The old two-hour window after the end was easy to miss, which left hosts unanswered.
+ * "Did this happen?" the morning after a real event day.
+ * Anytime and this-week plans are not asked while that window is still open.
  * Asks once, and catches plans whose morning was in the last 120 days.
  */
 export async function runDidThisHappenPrompts(): Promise<void> {
@@ -439,7 +443,7 @@ export async function runQuietPlanLifecycle(): Promise<void> {
     const activity = lastActivityMs(plan);
     if (!activity) continue;
     const quietFor = now - activity;
-    const day = plan.date.slice(0, 10);
+    const day = plan.isThisWeek && !plan.lockedAt ? thisWeekEndDay(plan) : plan.date.slice(0, 10);
     const futureDated =
       !plan.isFlexibleDate &&
       /^\d{4}-\d{2}-\d{2}$/.test(day) &&
@@ -447,11 +451,15 @@ export async function runQuietPlanLifecycle(): Promise<void> {
       day >= today &&
       !planHasEnded(plan);
 
+    // A copied chat or an old RSVP must not make a new plan look quiet.
+    const postedAt = Date.parse(plan.createdAt);
+    if (!Number.isFinite(postedAt) || now - postedAt < QUIET_ASK_MS) continue;
+
     if (quietFor >= QUIET_EXPIRE_MS && !futureDated) {
       await expirePlanAndHandOff(plan);
       continue;
     }
-    if (quietFor < QUIET_ASK_MS) continue;
+    if (futureDated || quietFor < QUIET_ASK_MS) continue;
     const stamp = plan.stillOnAt ?? "first";
     await emit({
       userId: plan.creatorId,

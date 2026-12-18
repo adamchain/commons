@@ -485,7 +485,7 @@ plansRouter.post("/", requireAuth, async (req, res) => {
   const resolvedDate = isFlexibleDate
     ? FLEXIBLE_DATE_PLACEHOLDER
     : isThisWeek
-      ? (dateInput || thisWeekAnchorDate())
+      ? thisWeekAnchorDate()
       : dateInput;
   // Exact location is the default; Flexible is opt-in. Require a venue/place
   // name unless the host explicitly toggled flexible. Neighborhood is not

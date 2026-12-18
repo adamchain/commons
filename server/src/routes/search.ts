@@ -63,8 +63,9 @@ function toCommunityCard(
   };
 }
 
-// GET /api/search?q=<query> — global search: plans by title/venue/interest,
-// and people by name. Respects `discoverableBySearch` and blocking both ways.
+// GET /api/search?q=<query>&scope=events — event names only.
+// Without scope: plans by title/venue/interest, and people by name.
+// Respects `discoverableBySearch` and blocking both ways.
 searchRouter.get("/", requireAuth, async (req, res) => {
   const userId = String(req.userId);
   const me = await findUserById(userId);
@@ -77,19 +78,24 @@ searchRouter.get("/", requireAuth, async (req, res) => {
     return;
   }
   const q = String(req.query.q ?? "").trim().toLowerCase();
-  if (!q) {
+  const eventsOnly = String(req.query.scope ?? "") === "events";
+  if (!q || (eventsOnly && q.length < 2)) {
     res.json({ plans: [], people: [], communities: [] } satisfies SearchResultsDTO);
     return;
   }
 
   // ---- Plans: title, venue name, or interest tag label ----
-  const matchingTags = (Object.entries(INTEREST_LABELS) as Array<[InterestTag, string]>)
-    .filter(([, label]) => label.toLowerCase().includes(q))
-    .map(([tag]) => tag);
+  // Event search is title only. Venue and tag matches stay on the full search.
+  const matchingTags = eventsOnly
+    ? []
+    : (Object.entries(INTEREST_LABELS) as Array<[InterestTag, string]>)
+        .filter(([, label]) => label.toLowerCase().includes(q))
+        .map(([tag]) => tag);
   const planCandidates = store.listPlans().filter((p) => {
     if (p.cancelledAt) return false;
     if (!planVisibleToViewer(p, me)) return false;
     const titleMatch = p.title.toLowerCase().includes(q);
+    if (eventsOnly) return titleMatch;
     // Don't let a search hit reveal a field the viewer can't see. On a plan
     // whose details are hidden until you join, only the title is searchable.
     const myState = store.listParticipationsForPlan(p.id).find((x) => x.userId === userId)?.state ?? null;
@@ -109,6 +115,11 @@ searchRouter.get("/", requireAuth, async (req, res) => {
   const plans = await Promise.all(
     planCandidates.slice(0, PLAN_LIMIT).map((p) => planSummary(p, userId)),
   );
+
+  if (eventsOnly) {
+    res.json({ plans, people: [], communities: [] } satisfies SearchResultsDTO);
+    return;
+  }
 
   // ---- People: first/last name, respecting discoverableBySearch + blocking ----
   const myHoodName = (u: UserRecord): string | null => {

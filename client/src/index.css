@@ -16094,6 +16094,40 @@ button.xpl-photo-tile {
   flex-shrink: 0;
 }
 
+/* Search page — event name results */
+.search-event-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.search-event-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: var(--text);
+}
+.search-event-row:hover {
+  background: var(--surface-2);
+}
+.search-event-name {
+  font-size: var(--type-body);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.search-event-meta {
+  font-size: var(--type-caption);
+  color: var(--muted);
+}
+
 /* Search page — people results */
 .search-people-list {
   display: flex;
