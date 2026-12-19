@@ -6406,9 +6406,11 @@ a.sheet-link {
 .story-sticker-cover {
   display: block;
   width: 100%;
-  aspect-ratio: 1.35 / 1;
-  object-fit: cover;
-  background: #eadfd4;
+  height: auto;
+  max-height: 240px;
+  object-fit: contain;
+  object-position: center;
+  background: #f4efe6;
 }
 .story-sticker-cover--fallback {
   position: relative;
@@ -6609,12 +6611,14 @@ a.sheet-link {
 }
 .feed-when {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   flex: 1;
   min-width: 0;
   overflow-x: auto;
-  padding: 2px 0;
+  padding: 2px 28px 2px 0;
   scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 36px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 36px), transparent 100%);
 }
 .feed-when::-webkit-scrollbar { display: none; }
 .feed-when button {
@@ -6623,9 +6627,9 @@ a.sheet-link {
   border: 0;
   background: var(--card);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-  padding: 11px 18px;
+  padding: 7px 12px;
   font: inherit;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 650;
   color: var(--ink);
 }
@@ -6634,8 +6638,8 @@ a.sheet-link {
   color: #fff;
 }
 .feed-scope .feed-filter-btn {
-  width: 46px;
-  height: 46px;
+  width: 40px;
+  height: 40px;
 }
 .feed-toolbar {
   justify-content: flex-end;
@@ -6660,6 +6664,16 @@ a.sheet-link {
   font-size: 15px;
 }
 .public-event-line svg { flex-shrink: 0; color: #8a8178; }
+.public-event-line--place { align-items: flex-start; }
+.public-event-line--place svg { margin-top: 2px; }
+.public-event-venue { display: block; }
+.public-event-address {
+  display: block;
+  margin-top: 1px;
+  color: #8a8178;
+  font-size: 13px;
+  font-weight: 500;
+}
 .public-event-people {
   display: flex;
   align-items: center;

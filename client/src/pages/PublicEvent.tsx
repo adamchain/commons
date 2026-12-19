@@ -2,7 +2,14 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Calendar, MapPin } from "lucide-react";
 import { api, parseApiError } from "../api/http";
-import { formatPhoneInput, formatPlanWhenLine, isValidPhoneInput, planHeadline } from "../lib/format";
+import {
+  formatPhoneInput,
+  formatPlanWhenLine,
+  formatVenueAddressLine,
+  formatVenueName,
+  isValidPhoneInput,
+  planHeadline,
+} from "../lib/format";
 import { openInCommons } from "../lib/appStore";
 import { type PublicPlanDTO } from "../types/shared";
 import { LoadingScreen } from "../components/LoadingScreen";
@@ -89,7 +96,15 @@ export function PublicEventPage() {
         isThisWeek: plan.isThisWeek,
         isFlexibleLocation: plan.isFlexibleLocation,
       });
-  const venue = !plan.detailsHidden && plan.locationName ? plan.locationName : null;
+  const venue = plan.detailsHidden
+    ? null
+    : plan.isFlexibleLocation
+      ? "Flexible"
+      : formatVenueName(plan.locationName) || plan.locationName || null;
+  const venueAddress =
+    !plan.detailsHidden && !plan.isFlexibleLocation
+      ? formatVenueAddressLine(plan.locationName, plan.locationAddress)
+      : "";
   const showCover = Boolean(plan.coverImage) && !coverFailed;
 
   const goingLabel = `${plan.goingCount} going`;
@@ -127,9 +142,12 @@ export function PublicEventPage() {
               <span>{whenLine}</span>
             </div>
             {venue ? (
-              <div className="public-event-line">
+              <div className="public-event-line public-event-line--place">
                 <MapPin size={16} strokeWidth={1.8} aria-hidden="true" />
-                <span>{venue}</span>
+                <span>
+                  <span className="public-event-venue">{venue}</span>
+                  {venueAddress ? <span className="public-event-address">{venueAddress}</span> : null}
+                </span>
               </div>
             ) : null}
             <div className="public-event-people">

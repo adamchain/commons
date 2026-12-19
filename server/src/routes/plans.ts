@@ -320,6 +320,7 @@ plansRouter.get("/:id/public", (req, res) => {
     isThisWeek: plan.isThisWeek ?? false,
     isFlexibleLocation: detailsHidden ? true : flexiblePlace,
     locationName: detailsHidden || flexiblePlace ? "" : plan.location.name,
+    locationAddress: detailsHidden || flexiblePlace ? "" : plan.location.address || "",
     neighborhoodName: detailsHidden ? null : hoodName,
     dayLabel: planDayLabel(plan),
     hostFirstName: store.findUserById(plan.creatorId)?.firstName?.trim() || "A host",

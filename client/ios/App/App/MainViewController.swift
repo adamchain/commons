@@ -4,6 +4,7 @@ import Capacitor
 class MainViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(MetaEventsPlugin())
+        bridge?.registerPluginInstance(InstagramStoryPlugin())
     }
 
     override func viewDidLoad() {

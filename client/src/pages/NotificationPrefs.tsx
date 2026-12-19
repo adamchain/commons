@@ -61,7 +61,7 @@ export function NotificationPrefsPage() {
           <ArrowLeft size={18} strokeWidth={2} aria-hidden="true" />
         </Link>
       </header>
-      <ScreenTitle title="Notifications" subtitle="Pick what reaches you, when." />
+      <ScreenTitle title="Notifications" subtitle="Pick what reaches you. Plan alerts stop after 2 a day, and none go out from 10pm to 8am." />
 
       <Group label="Plans">
         <ToggleRow
@@ -72,14 +72,39 @@ export function NotificationPrefsPage() {
           onToggle={() => void toggle("planCancellation")}
         />
         <ToggleRow
-          title="Plan reminders"
-          sub="A heads-up before it starts"
-          on={current.planTomorrow && current.planInTwoHours}
+          title="Your plan is tomorrow"
+          sub="The day before it starts"
+          on={current.planTomorrow}
           busy={busy === "planTomorrow"}
-          onToggle={() => {
-            const next = !(current.planTomorrow && current.planInTwoHours);
-            void toggleBoth("planTomorrow", "planInTwoHours", next);
-          }}
+          onToggle={() => void toggle("planTomorrow")}
+        />
+        <ToggleRow
+          title="Your plan is in 2 hours"
+          sub="A heads-up before it starts"
+          on={current.planInTwoHours}
+          busy={busy === "planInTwoHours"}
+          onToggle={() => void toggle("planInTwoHours")}
+        />
+        <ToggleRow
+          title="Your plan is today"
+          sub="The morning of the plan"
+          on={current.planDayOf}
+          busy={busy === "planDayOf"}
+          onToggle={() => void toggle("planDayOf")}
+        />
+        <ToggleRow
+          title="A plan you marked Interested"
+          sub="When that plan is today, or no spot opened"
+          on={current.interestedNudge}
+          busy={busy === "interestedNudge"}
+          onToggle={() => void toggle("interestedNudge")}
+        />
+        <ToggleRow
+          title="Plan invites"
+          sub="When someone invites you"
+          on={current.planInvite}
+          busy={busy === "planInvite"}
+          onToggle={() => void toggle("planInvite")}
         />
         <ToggleRow
           title="When someone in your network posts a plan"
@@ -87,6 +112,20 @@ export function NotificationPrefsPage() {
           on={current.postPlanNetworkNudge}
           busy={busy === "postPlanNetworkNudge"}
           onToggle={() => void toggle("postPlanNetworkNudge")}
+        />
+        <ToggleRow
+          title="Did this plan happen?"
+          sub="The morning after"
+          on={current.didThisHappen}
+          busy={busy === "didThisHappen"}
+          onToggle={() => void toggle("didThisHappen")}
+        />
+        <ToggleRow
+          title="Is this plan still on?"
+          sub="When a plan has gone quiet"
+          on={current.planStillOn}
+          busy={busy === "planStillOn"}
+          onToggle={() => void toggle("planStillOn")}
         />
         <ToggleRow
           title="Looking For… needs someone to lock it in"
@@ -112,6 +151,20 @@ export function NotificationPrefsPage() {
           busy={busy === "someoneJoinedYourPlan"}
           onToggle={() => void toggle("someoneJoinedYourPlan")}
         />
+        <ToggleRow
+          title="Network requests"
+          sub="When someone asks to connect, or accepts"
+          on={current.networkRequests}
+          busy={busy === "networkRequests"}
+          onToggle={() => void toggle("networkRequests")}
+        />
+        <ToggleRow
+          title="Community activity"
+          sub="Join requests, posts, and bulletin notes"
+          on={current.communityActivity}
+          busy={busy === "communityActivity"}
+          onToggle={() => void toggle("communityActivity")}
+        />
       </Group>
 
       <Group label="Weekly digest">
@@ -135,8 +188,8 @@ export function NotificationPrefsPage() {
           title="SMS"
           sub={
             user.phoneNumber
-              ? `${user.phoneNumber} · Follows Plan reminders above`
-              : "Follows Plan reminders above"
+              ? `${user.phoneNumber} · Follows the plan reminder switches above`
+              : "Follows the plan reminder switches above"
           }
         />
       </Group>
@@ -174,28 +227,6 @@ export function NotificationPrefsPage() {
     }
   }
 
-  async function toggleBoth(
-    a: keyof NotificationPrefs,
-    b: keyof NotificationPrefs,
-    next: boolean,
-  ) {
-    if (!user) return;
-    setBusy(a);
-    const patched: NotificationPrefs = { ...current, [a]: next, [b]: next };
-    const snapshot = user;
-    setUser({ ...snapshot, notificationPrefs: patched });
-    try {
-      const updated = await api<MeDTO>("/api/auth/me", {
-        method: "PATCH",
-        body: JSON.stringify({ notificationPrefs: patched }),
-      });
-      setUser(updated);
-    } catch {
-      setUser(snapshot);
-    } finally {
-      setBusy(null);
-    }
-  }
 }
 
 function Group({ label, children }: { label: string; children: ReactNode }) {

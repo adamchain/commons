@@ -114,6 +114,22 @@ export function formatPlanDate(
   });
 }
 
+/** Story cards print the calendar date. "Tomorrow" is not a date someone can post. */
+export function formatStoryDate(
+  iso: string,
+  opts?: { isFlexibleDate?: boolean; isThisWeek?: boolean },
+): string {
+  if (opts?.isThisWeek) return "This week";
+  if (opts?.isFlexibleDate || iso.startsWith("2099-12-31")) return "Anytime";
+  const [y, m, day] = iso.slice(0, 10).split("-").map(Number);
+  const d = new Date(y, m - 1, day);
+  return d.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+
 export function formatPlanTime(time: string, isFlexible: boolean): string {
   if (isFlexible || time === "Flexible" || !time) return "Flexible";
   const match = time.trim().match(/^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*([ap]m)?$/i);

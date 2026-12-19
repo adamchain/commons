@@ -248,6 +248,8 @@ export interface PublicPlanDTO {
   isThisWeek?: boolean;
   isFlexibleLocation: boolean;
   locationName: string;
+  /** Street line under the venue. Empty when details are hidden or the place is flexible. */
+  locationAddress?: string;
   /** Neighborhood name for logged-out visitors (null when the plan hides details). */
   neighborhoodName?: string | null;
   /** Short day label ("This Friday" / "Fri, Nov 20") for the preview. */
@@ -580,8 +582,15 @@ export interface NotificationPrefs {
   someoneJoinedYourPlan: boolean;
   planTomorrow: boolean;
   planInTwoHours: boolean;
+  planDayOf: boolean;
+  interestedNudge: boolean;
+  planInvite: boolean;
   newGroupChatMessage: boolean;
   postPlanNetworkNudge: boolean;
+  didThisHappen: boolean;
+  planStillOn: boolean;
+  networkRequests: boolean;
+  communityActivity: boolean;
   planCancellation: boolean;
   weeklyFridayDigest: boolean;
   lookingForRecovery: boolean;
@@ -593,8 +602,15 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   someoneJoinedYourPlan: true,
   planTomorrow: true,
   planInTwoHours: true,
+  planDayOf: true,
+  interestedNudge: true,
+  planInvite: true,
   newGroupChatMessage: true,
   postPlanNetworkNudge: true,
+  didThisHappen: true,
+  planStillOn: true,
+  networkRequests: true,
+  communityActivity: true,
   planCancellation: true,
   weeklyFridayDigest: true,
   lookingForRecovery: true,
@@ -674,8 +690,15 @@ export const NOTIFICATION_LABELS: Record<keyof NotificationPrefs, string> = {
   someoneJoinedYourPlan: "Someone joined or is interested in your plan",
   planTomorrow: "Your plan is tomorrow",
   planInTwoHours: "Your plan is in 2 hours",
+  planDayOf: "Your plan is today",
+  interestedNudge: "A plan you marked Interested is today",
+  planInvite: "Someone invited you to a plan",
   newGroupChatMessage: "New message in group chat",
   postPlanNetworkNudge: "Add people you went out with to your network",
+  didThisHappen: "Did this plan happen?",
+  planStillOn: "Is this plan still on?",
+  networkRequests: "Network requests",
+  communityActivity: "Community activity",
   planCancellation: "A plan you RSVP'd to was cancelled",
   weeklyFridayDigest: "Weekly Friday: what's happening in Philly",
   lookingForRecovery: "Reminder when a Looking For plan needs a host",

@@ -151,6 +151,8 @@ export interface PublicPlanDTO {
   isThisWeek?: boolean;
   isFlexibleLocation: boolean;
   locationName: string;
+  /** Street line under the venue. Empty when details are hidden or the place is flexible. */
+  locationAddress: string;
   /** Neighborhood name shown to logged-out visitors (null when the plan hides details). */
   neighborhoodName: string | null;
   /** Short day label ("This Friday" / "Fri, Nov 20") for the share preview. */
@@ -469,8 +471,15 @@ export interface NotificationPrefs {
   someoneJoinedYourPlan: boolean;
   planTomorrow: boolean;
   planInTwoHours: boolean;
+  planDayOf: boolean;
+  interestedNudge: boolean;
+  planInvite: boolean;
   newGroupChatMessage: boolean;
   postPlanNetworkNudge: boolean;
+  didThisHappen: boolean;
+  planStillOn: boolean;
+  networkRequests: boolean;
+  communityActivity: boolean;
   planCancellation: boolean;
   weeklyFridayDigest: boolean;
   lookingForRecovery: boolean;
@@ -482,8 +491,15 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   someoneJoinedYourPlan: true,
   planTomorrow: true,
   planInTwoHours: true,
+  planDayOf: true,
+  interestedNudge: true,
+  planInvite: true,
   newGroupChatMessage: true,
   postPlanNetworkNudge: true,
+  didThisHappen: true,
+  planStillOn: true,
+  networkRequests: true,
+  communityActivity: true,
   planCancellation: true,
   weeklyFridayDigest: true,
   lookingForRecovery: true,

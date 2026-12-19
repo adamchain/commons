@@ -23,7 +23,7 @@ import {
 } from "../types/shared.js";
 import { planHasEnded } from "../lib/planTime.js";
 import { nextNetworkPrompt, otherGoingIds, userWasGoing } from "../lib/networkPrompt.js";
-import { emit } from "../lib/notify.js";
+import { emit, resolveNotificationPrefs } from "../lib/notify.js";
 import { textBlockedReason } from "../lib/contentFilter.js";
 import { communitySlugForAccessCode, isLaunchAccessCode } from "../lib/accessCodes.js";
 import { findLiveCommunityBySlug } from "../lib/communityPublic.js";
@@ -172,7 +172,7 @@ export function meFromUser(user: UserRecord): MeDTO {
     guidelinesAcknowledgedAt: user.guidelinesAcknowledgedAt ?? null,
     termsAcceptedAt: user.termsAcceptedAt ?? null,
     privacyAcceptedAt: user.privacyAcceptedAt ?? null,
-    notificationPrefs: { ...DEFAULT_NOTIFICATION_PREFS, ...(user.notificationPrefs ?? {}) },
+    notificationPrefs: resolveNotificationPrefs(user.notificationPrefs),
     blockedUserIds: user.blockedUserIds?.length ? user.blockedUserIds : [],
     discoverableBySearch: user.discoverableBySearch !== false,
     profilePublic: user.profilePublic === true,

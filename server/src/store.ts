@@ -107,13 +107,24 @@ export interface UserRecord {
     someoneJoinedYourPlan: boolean;
     planTomorrow: boolean;
     planInTwoHours: boolean;
+    planDayOf: boolean;
+    interestedNudge: boolean;
+    planInvite: boolean;
     newGroupChatMessage: boolean;
     postPlanNetworkNudge: boolean;
+    didThisHappen: boolean;
+    planStillOn: boolean;
+    networkRequests: boolean;
+    communityActivity: boolean;
     planCancellation: boolean;
     weeklyFridayDigest: boolean;
     lookingForRecovery: boolean;
     pushEnabled: boolean;
   }>;
+  /** Calendar day in America/New_York for the daily push count. */
+  pushDay?: string;
+  /** Plan and activity pushes already sent on pushDay. Chat does not count. */
+  pushCount?: number;
   /** UserIds this person has blocked. Blocking is one-directional but visibility checks treat it as mutual. */
   blockedUserIds?: string[];
   /** Whether this user's name surfaces in People search results. Missing/undefined defaults to true. */

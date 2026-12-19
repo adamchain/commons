@@ -6,7 +6,10 @@ import { getPublicWebOrigin } from "../lib/platform";
 import { getActiveInviteCode } from "../lib/inviteCode";
 import { BottomSheet } from "./ui/BottomSheet";
 import { API_BASE, mediaSrc } from "../api/http";
-import { formatPlanDate, formatPlanTime, formatVenueName, planHeadline } from "../lib/format";
+import { formatPlanTime, formatStoryDate, formatVenueName, planHeadline } from "../lib/format";
+import { isNative } from "../lib/platform";
+import { InstagramStory } from "../lib/instagramStory";
+import { renderStoryCardPng } from "../lib/storyCard";
 import { IdeaCoverFallback } from "./CoverThumb";
 import wordmark from "../assets/wordmark.png";
 
@@ -25,6 +28,8 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
   const [copied, setCopied] = useState(false);
   const [storyOpen, setStoryOpen] = useState(false);
   const [storyBackdrop, setStoryBackdrop] = useState<"cream" | "cover">("cream");
+  const [storyBusy, setStoryBusy] = useState(false);
+  const [storyError, setStoryError] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
 
@@ -102,8 +107,35 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
     setStoryOpen(true);
   }
 
-  function openInstagram() {
-    window.location.href = "instagram://story-camera";
+  async function openInstagram() {
+    if (storyBusy) return;
+    setStoryBusy(true);
+    setStoryError(null);
+    try {
+      const image = await renderStoryCardPng({
+        backdrop: storyBackdrop,
+        coverSrc: storyPhoto ? mediaSrc(storyPhoto) ?? storyPhoto : null,
+        kicker: isOwn ? "I'm hosting" : "I'm going",
+        title: planHeadline(plan.title),
+        when: storyWhen,
+        place: storyPlace,
+        logoSrc: wordmark,
+        linkLabel: "oncommons.co",
+      });
+      if (!isNative()) {
+        setStoryError("Open this on your iPhone to post the card to Instagram.");
+        return;
+      }
+      await InstagramStory.share({
+        image,
+        url: withJoinChannel(url, "instagram"),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      setStoryError(message || "Couldn't open Instagram. Try again.");
+    } finally {
+      setStoryBusy(false);
+    }
   }
 
   const channels: { key: string; label: string; icon: ReactNode; onClick: () => void }[] = [
@@ -147,7 +179,7 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
   ];
 
   const storyPhoto = plan.flyerDataUrl || plan.flyerLinkPreview?.image || null;
-  const storyDay = formatPlanDate(plan.date, {
+  const storyDay = formatStoryDate(plan.date, {
     isFlexibleDate: plan.isFlexibleDate,
     isThisWeek: plan.isThisWeek,
   });
@@ -207,9 +239,10 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
             Cover
           </button>
         </div>
-        <p className="share-preview-caption">Link copied. Add it as a sticker in Instagram.</p>
-        <button type="button" className="share-primary-btn" onClick={openInstagram}>
-          Open Instagram
+        <p className="share-preview-caption">Instagram opens with this card and the plan link.</p>
+        {storyError ? <p className="share-preview-caption">{storyError}</p> : null}
+        <button type="button" className="share-primary-btn" disabled={storyBusy} onClick={() => void openInstagram()}>
+          {storyBusy ? "Opening Instagram…" : "Open Instagram"}
         </button>
         <button type="button" className="btn-link sheet-cancel" onClick={() => setStoryOpen(false)}>
           Back
@@ -240,8 +273,8 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
           )}
           <div className="share-preview-caption">
             {going > 0 || interested > 0
-              ? `${going} going · ${interested} interested — updates as people join`
-              : "Be the first to join — the card fills in as people RSVP"}
+              ? `${going} going · ${interested} interested. Updates as people join`
+              : "Be the first to join. The card fills in as people RSVP"}
           </div>
         </div>
 
