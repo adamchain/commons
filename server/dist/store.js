@@ -260,20 +260,8 @@ export const store = {
                 post.image = row.image;
         }
     },
-    attachHydratedMessageImages(rows) {
-        for (const row of rows) {
-            const message = messageIndex.get(row.id);
-            if (!message)
-                continue;
-            if (typeof row.imageUrl === "string")
-                message.imageUrl = row.imageUrl;
-        }
-    },
     listCommunityPostsForHydrate() {
         return [...snapshot.communityPosts];
-    },
-    listMessagesForHydrate() {
-        return [...snapshot.messages];
     },
     /**
      * Idempotent neighborhood bootstrap. Called from the seed when the static

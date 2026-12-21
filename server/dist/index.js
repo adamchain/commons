@@ -308,6 +308,7 @@ async function finishBoot() {
     let hydrated = await hydrateSnapshotFromMongo();
     for (let attempt = 2; !hydrated && attempt <= 3; attempt += 1) {
         console.log(`[boot] hydrate retry ${attempt}/3…`);
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
         hydrated = await hydrateSnapshotFromMongo();
     }
     if (!hydrated) {
@@ -326,16 +327,34 @@ async function finishBoot() {
     // when Mongo is offline and the snapshot came from data.json).
     store.ensureForumsForInterests();
     console.log("[boot] ensuring launch access codes");
-    await ensureLaunchAccessCodes();
+    try {
+        await Promise.race([
+            ensureLaunchAccessCodes(),
+            new Promise((_, reject) => {
+                setTimeout(() => reject(new Error("access codes timed out after 20000ms")), 20_000);
+            }),
+        ]);
+    }
+    catch (err) {
+        console.error("[boot] access codes skipped", err);
+    }
     linkGatherCommunity();
     console.log("[boot] seeding if empty");
     await seedIfEmpty();
     startNudgeSchedulers({ deferMs: isProduction ? 60_000 : 0 });
     warmCoverCatalog();
-    await hydrateImagesFromMongo();
-    primeImages();
     bootReady = true;
     console.log(`[boot] ready in ${Date.now() - started}ms`);
+    // Photos load after the API is serving. Slim hydrate already has the rest of
+    // the snapshot, and waiting on ~200MB of data URLs is what stalled boot.
+    try {
+        await hydrateImagesFromMongo();
+        primeImages();
+        console.log("[boot] images primed");
+    }
+    catch (err) {
+        console.error("[boot] image hydrate failed", err);
+    }
     // Category cleanup and happened-outcome restore write to Mongo. Run them
     // after the API is serving so a slow scan cannot keep boot from finishing.
     try {

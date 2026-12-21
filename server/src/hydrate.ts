@@ -70,8 +70,8 @@ async function timedFind<T>(label: string, run: () => Promise<T[]>): Promise<T[]
     console.log(`[hydrate] ${label} ${rows.length} in ${Date.now() - started}ms`);
     return rows;
   } catch (err) {
-    console.error(`[hydrate] ${label} failed in ${Date.now() - started}ms`, err);
-    throw err;
+    console.error(`[hydrate] ${label} failed in ${Date.now() - started}ms — continuing with empty`, err);
+    return [];
   }
 }
 
