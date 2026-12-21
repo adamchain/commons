@@ -112,6 +112,12 @@ type Dashboard = {
     };
     interestedToIn: { ratePct: number | null; interested: number; converted: number; windowDays: number };
     onboarding: { step: string; count: number; pct: number | null }[];
+    notificationOpens: {
+      sent: number;
+      opened: number;
+      openPct: number | null;
+      byKind: { kind: string; sent: number; opened: number; openPct: number | null }[];
+    };
   };
   acquisition: {
     codes: {
@@ -1095,6 +1101,27 @@ function Health({ data }: { data: Dashboard }) {
               ? "Nobody has joined a community plan yet."
               : `${fmtPct(h.crossPollination.outsiderJoinPct)} of people who joined a community plan (${h.crossPollination.outsiderJoinUsers}) weren't a member of that community.`}
           </p>
+        </article>
+        <article className="fdash-card">
+          <div className="fdash-card-label">Notification opens</div>
+          <div className="fdash-metric-value">{fmtPct(h.notificationOpens.openPct)}</div>
+          <p className="fdash-muted">
+            {h.notificationOpens.opened} of {h.notificationOpens.sent} notifications in this range were opened.
+            Opening the Notifications page does not count. A tap on the row does.
+          </p>
+          {h.notificationOpens.byKind.length > 0 ? (
+            <ul className="fdash-metric-list">
+              {h.notificationOpens.byKind.slice(0, 8).map((row) => (
+                <li key={row.kind}>
+                  <span>{row.kind}</span>
+                  <span>
+                    {row.opened} / {row.sent}
+                    {row.openPct !== null ? ` · ${fmtPct(row.openPct)}` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </article>
       </section>
 

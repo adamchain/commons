@@ -75,6 +75,7 @@ notificationsRouter.get("/", requireAuth, async (req, res) => {
         : {}),
       createdAt: n.createdAt,
       readAt: n.readAt,
+      ...(n.openedAt ? { openedAt: n.openedAt } : {}),
       ...(resolution ? { resolution } : {}),
     };
   });
@@ -125,6 +126,16 @@ notificationsRouter.post("/clear", requireAuth, (req, res) => {
   const userId = String(req.userId);
   const count = store.clearAllNotificationsForUser(userId);
   res.json({ ok: true, count });
+});
+
+notificationsRouter.post("/:id/open", requireAuth, (req, res) => {
+  const userId = String(req.userId);
+  const row = store.markNotificationOpened(userId, String(req.params.id));
+  if (!row) {
+    res.status(404).json({ error: "Notification not found" });
+    return;
+  }
+  res.json({ ok: true, openedAt: row.openedAt ?? null });
 });
 
 notificationsRouter.delete("/:id", requireAuth, (req, res) => {

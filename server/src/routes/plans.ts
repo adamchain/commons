@@ -24,6 +24,7 @@ import {
   type PublicUser,
 } from "../types/shared.js";
 import { emit } from "../lib/notify.js";
+import { joinAlertBody, joinAlertIsInterested } from "../lib/joinAlerts.js";
 import { notifyNewPlan } from "../lib/reach.js";
 import { expirePlanAndHandOff } from "../lib/nudges.js";
 import {
@@ -1501,13 +1502,6 @@ plansRouter.put("/:id/participation", requireAuth, async (req, res) => {
       const joinerName = joiner?.firstName || "Someone";
       const joined = state === "going";
       const communityNote = communityPlanNotify(plan);
-      const body = joined
-        ? communityNote.name
-          ? `${joinerName} joined "${plan.title}" in ${communityNote.name}`
-          : `${joinerName} joined your plan "${plan.title}"`
-        : communityNote.name
-          ? `${joinerName} is interested in "${plan.title}" in ${communityNote.name}`
-          : `${joinerName} is interested in your plan "${plan.title}"`;
       const dedupKey = joined
         ? `someoneJoinedYourPlan:${plan.id}:${userId}`
         : `planInterested:${plan.id}:${userId}`;
@@ -1515,17 +1509,31 @@ plansRouter.put("/:id/participation", requireAuth, async (req, res) => {
         (id, index, all) => id !== userId && all.indexOf(id) === index,
       );
       await Promise.all(
-        hostIds.map((hostId) =>
-          emit({
+        hostIds.map(async (hostId) => {
+          const open = store.findUnreadJoinAlert(hostId, plan.id, !joined);
+          if (open && joinAlertIsInterested(open.body) === !joined) {
+            const names = [...(open.groupNames?.length ? open.groupNames : [open.body.split(" ")[0] || "Someone"])];
+            if (!names.includes(joinerName)) names.push(joinerName);
+            store.updateNotification({
+              ...open,
+              body: joinAlertBody(names, plan.title, joined, communityNote.name ?? undefined),
+              createdAt: new Date().toISOString(),
+              profileUserId: userId,
+              groupNames: names,
+            });
+            return;
+          }
+          await emit({
             userId: hostId,
             kind: "someoneJoinedYourPlan",
-            body,
+            body: joinAlertBody([joinerName], plan.title, joined, communityNote.name ?? undefined),
             planId: plan.id,
             profileUserId: userId,
+            groupNames: [joinerName],
             ...(plan.communityId ? { communityId: plan.communityId } : {}),
             dedupKey: hostId === plan.creatorId ? dedupKey : `${dedupKey}:${hostId}`,
-          }),
-        ),
+          });
+        }),
       );
     })().catch((err) => {
       console.error("[plans] join notify failed", err instanceof Error ? err.message : err);

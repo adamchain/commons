@@ -124,6 +124,12 @@ export interface AdminDashboard {
     };
     interestedToIn: { ratePct: number | null; interested: number; converted: number; windowDays: number };
     onboarding: { step: string; count: number; pct: number | null }[];
+    notificationOpens: {
+      sent: number;
+      opened: number;
+      openPct: number | null;
+      byKind: { kind: string; sent: number; opened: number; openPct: number | null }[];
+    };
   };
   acquisition: {
     codes: {
@@ -1090,6 +1096,7 @@ export async function buildAdminDashboard(
     convertedPairs,
     seedIds,
     from: scope.from,
+    to: scope.to,
     communityId: scope.communityId,
     neighborhoodId: scope.neighborhoodId,
     userOk: actorOk,
@@ -1301,6 +1308,7 @@ function buildHealth(input: {
   convertedPairs: Set<string>;
   seedIds: Set<string>;
   from: string;
+  to: string;
   communityId: string | null;
   neighborhoodId: string | null;
   userOk: (userId: string) => boolean;
@@ -1441,6 +1449,42 @@ function buildHealth(input: {
       windowDays: input.windowDays,
     },
     onboarding: steps,
+    notificationOpens: notificationOpenCounts(input.from, input.to, input.seedIds, input.userOk),
+  };
+}
+
+function notificationOpenCounts(
+  from: string,
+  to: string,
+  seedIds: Set<string>,
+  userOk: (userId: string) => boolean,
+): AdminDashboard["health"]["notificationOpens"] {
+  const byKind = new Map<string, { sent: number; opened: number }>();
+  let sent = 0;
+  let opened = 0;
+  for (const row of store.listAllNotifications()) {
+    if (seedIds.has(row.userId) || !userOk(row.userId)) continue;
+    if (!inRange(dayKeyFromIso(row.createdAt), from, to)) continue;
+    sent += 1;
+    const wasOpened = Boolean(row.openedAt);
+    if (wasOpened) opened += 1;
+    const bucket = byKind.get(row.kind) ?? { sent: 0, opened: 0 };
+    bucket.sent += 1;
+    if (wasOpened) bucket.opened += 1;
+    byKind.set(row.kind, bucket);
+  }
+  return {
+    sent,
+    opened,
+    openPct: pct(opened, sent),
+    byKind: [...byKind.entries()]
+      .map(([kind, counts]) => ({
+        kind,
+        sent: counts.sent,
+        opened: counts.opened,
+        openPct: pct(counts.opened, counts.sent),
+      }))
+      .sort((a, b) => b.sent - a.sent || a.kind.localeCompare(b.kind)),
   };
 }
 

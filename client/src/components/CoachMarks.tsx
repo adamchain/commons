@@ -21,8 +21,8 @@ const STEPS: Step[] = [
   },
   {
     id: "post",
-    title: "Post a plan or float an idea",
-    body: "The plus is yours — a plan, or just an idea.",
+    title: "Post a plan",
+    body: "The plus is yours — set the day, time, and place, or leave any of them flexible.",
     slot: 2,
   },
   {

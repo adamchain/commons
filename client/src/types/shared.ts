@@ -675,6 +675,7 @@ export interface NotificationDTO {
   };
   createdAt: string;
   readAt: string | null;
+  openedAt?: string | null;
   /** A request row that no longer needs Accept. */
   resolution?: "accepted" | "closed";
 }

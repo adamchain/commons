@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CalendarDays, ChevronRight, Lightbulb, X } from "lucide-react";
+import { CalendarDays, ChevronRight, X } from "lucide-react";
 import { BottomSheet } from "./ui/BottomSheet";
 
 export const OPEN_CREATE_LAUNCHER = "commons:open-create";
@@ -42,23 +42,13 @@ export function CreateLauncher() {
         </button>
       </div>
       <div className="create-launcher-tiles">
-        <button type="button" className="create-tile create-tile--plan" onClick={() => go("/plans/new?kind=plan")}>
+        <button type="button" className="create-tile create-tile--plan" onClick={() => go("/plans/new")}>
           <span className="create-tile-icon" aria-hidden="true">
             <CalendarDays size={24} />
           </span>
           <span className="create-tile-copy">
             <strong>Make a plan</strong>
-            <small>Set the details and see who&apos;s in.</small>
-          </span>
-          <ChevronRight size={20} aria-hidden="true" />
-        </button>
-        <button type="button" className="create-tile create-tile--idea" onClick={() => go("/plans/new?kind=idea")}>
-          <span className="create-tile-icon" aria-hidden="true">
-            <Lightbulb size={24} />
-          </span>
-          <span className="create-tile-copy">
-            <strong>Just an idea</strong>
-            <small>See who&apos;s interested before committing.</small>
+            <small>Set the day, time, and place, or leave any of them flexible.</small>
           </span>
           <ChevronRight size={20} aria-hidden="true" />
         </button>

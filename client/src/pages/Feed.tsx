@@ -549,7 +549,6 @@ export function FeedPage() {
         <div id="feed-plans">
           {showSpark ? (
             <PostPlanPrompt
-              preferIdea={false}
               onDismiss={() => {
                 setFirstRunSpark(false);
                 try {
@@ -681,7 +680,7 @@ function FeedEmptyState({
       icon={<Coffee size={22} strokeWidth={1.6} color="var(--muted)" />}
       title={headline}
       body={body}
-      cta={{ to: view === "ideas" ? "/plans/new?kind=idea" : "/plans/new?kind=plan", label: view === "ideas" ? "Share an idea" : "Post a plan" }}
+      cta={{ to: "/plans/new", label: "Post a plan" }}
       footer={
         hasFilters ? (
           <div className="feed-empty-actions">
@@ -721,13 +720,10 @@ const PLAN_EXAMPLES = [
 
 /** Starter examples for a first post, and again when Home is actually empty. */
 function PostPlanPrompt({
-  preferIdea,
   onDismiss,
 }: {
-  preferIdea: boolean;
   onDismiss: () => void;
 }) {
-  const kind = preferIdea ? "idea" : "plan";
   return (
     <section className="post-plan-prompt" aria-label="Post a plan">
       <div className="post-plan-prompt-head">
@@ -745,7 +741,7 @@ function PostPlanPrompt({
           <Link
             key={example.title}
             className="post-plan-prompt-example"
-            to={`/plans/new?kind=${kind}&title=${encodeURIComponent(example.title)}&desc=${encodeURIComponent(example.blurb)}`}
+            to={`/plans/new?title=${encodeURIComponent(example.title)}&desc=${encodeURIComponent(example.blurb)}`}
             onClick={onDismiss}
           >
             <span className="post-plan-prompt-icon" aria-hidden="true">
@@ -759,7 +755,7 @@ function PostPlanPrompt({
           </Link>
         ))}
       </div>
-      <Link className="post-plan-prompt-blank" to={`/plans/new?kind=${kind}`} onClick={onDismiss}>
+      <Link className="post-plan-prompt-blank" to="/plans/new" onClick={onDismiss}>
         Or start from scratch
       </Link>
     </section>

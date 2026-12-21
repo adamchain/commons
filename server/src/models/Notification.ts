@@ -15,6 +15,8 @@ const NotificationSchema = new mongoose.Schema<NotificationRecord>(
     dedupKey: { type: String, required: true },
     createdAt: { type: String, required: true },
     readAt: { type: String, default: null },
+    openedAt: { type: String, default: null },
+    groupNames: { type: [String], default: undefined },
   },
   { collection: "notifications" },
 );

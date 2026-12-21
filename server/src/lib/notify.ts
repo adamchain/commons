@@ -100,6 +100,7 @@ export async function emit(input: {
   conversationId?: string;
   profileUserId?: string;
   communityId?: string;
+  groupNames?: string[];
   /** In-app only. Used for the update notice, which fires while the app is open. */
   skipPush?: boolean;
 }): Promise<NotificationRecord | null> {
@@ -124,6 +125,7 @@ export async function emit(input: {
     conversationId: input.conversationId,
     profileUserId: input.profileUserId,
     communityId: input.communityId,
+    ...(input.groupNames?.length ? { groupNames: input.groupNames } : {}),
   });
   if (row && !input.skipPush && prefs.pushEnabled !== false) {
     const quiet = !QUIET_EXEMPT.has(input.kind) && inQuietHours();

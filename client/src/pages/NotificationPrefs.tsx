@@ -169,8 +169,8 @@ export function NotificationPrefsPage() {
 
       <Group label="Weekly digest">
         <ToggleRow
-          title="Friday roundup"
-          sub="What's happening in Philly this weekend"
+          title="Weekly roundup"
+          sub="Monday and Friday notes about what's coming up"
           on={current.weeklyFridayDigest}
           busy={busy === "weeklyFridayDigest"}
           onToggle={() => void toggle("weeklyFridayDigest")}

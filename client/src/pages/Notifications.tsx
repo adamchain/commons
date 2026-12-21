@@ -115,6 +115,7 @@ export function NotificationsPage() {
       n.kind !== "planStillOn" &&
       n.kind !== "planHandoff",
   );
+  const earlierRows = groupJoinAlerts(earlier, planById);
 
   async function markAllRead() {
     if (!items || items.every((n) => n.readAt !== null)) return;
@@ -141,8 +142,13 @@ export function NotificationsPage() {
   }
 
   function dismiss(id: string) {
-    setItems((prev) => (prev ?? []).filter((n) => n.id !== id));
-    void api(`/api/notifications/${id}`, { method: "DELETE" })
+    dismissMany([id]);
+  }
+
+  function dismissMany(ids: string[]) {
+    const drop = new Set(ids);
+    setItems((prev) => (prev ?? []).filter((n) => !drop.has(n.id)));
+    void Promise.all(ids.map((id) => api(`/api/notifications/${id}`, { method: "DELETE" })))
       .then(() => window.dispatchEvent(new CustomEvent("commons:notifications-changed")))
       .catch(() => undefined);
   }
@@ -265,7 +271,13 @@ export function NotificationsPage() {
           <section className="notif-section">
             <div className="notif-list notif-card">
               {visible.map((n) => (
-                <NotifRow key={n.id} item={n} digestPlans={digestPlans} onDismiss={() => dismiss(n.id)} />
+                <NotifRow
+                  key={n.id}
+                  item={n}
+                  digestPlans={digestPlans}
+                  onOpen={() => recordOpen(n.id)}
+                  onDismiss={() => dismiss(n.id)}
+                />
               ))}
             </div>
           </section>
@@ -275,12 +287,17 @@ export function NotificationsPage() {
               <section className="notif-section">
                 <h2 className="notif-section-label">About your plans</h2>
                 {catchUp.length > 0 && (
-                  <CatchUpCard items={catchUp} planById={planById} />
+                  <CatchUpCard items={catchUp} planById={planById} onOpen={recordOpen} />
                 )}
                 {aboutPlans.length > 0 && (
                   <div className="notif-list notif-card">
                     {aboutPlans.map((n) => (
-                      <PlanPromptRow key={n.id} item={n} plan={n.planId ? planById.get(n.planId) : undefined} />
+                      <PlanPromptRow
+                        key={n.id}
+                        item={n}
+                        plan={n.planId ? planById.get(n.planId) : undefined}
+                        onOpen={() => recordOpen(n.id)}
+                      />
                     ))}
                   </div>
                 )}
@@ -290,8 +307,14 @@ export function NotificationsPage() {
               <section className="notif-section">
                 <h2 className="notif-section-label">Earlier</h2>
                 <div className="notif-list notif-card">
-                  {earlier.map((n) => (
-                    <NotifRow key={n.id} item={n} digestPlans={digestPlans} onDismiss={() => dismiss(n.id)} />
+                  {earlierRows.map((row) => (
+                    <NotifRow
+                      key={row.item.id}
+                      item={row.item}
+                      digestPlans={digestPlans}
+                      onOpen={() => row.ids.forEach((id) => recordOpen(id))}
+                      onDismiss={() => dismissMany(row.ids)}
+                    />
                   ))}
                 </div>
               </section>
@@ -301,6 +324,52 @@ export function NotificationsPage() {
       )}
     </main>
   );
+}
+
+function recordOpen(id: string) {
+  void api(`/api/notifications/${id}/open`, { method: "POST" }).catch(() => undefined);
+}
+
+function groupJoinAlerts(
+  items: NotificationDTO[],
+  planById: Map<string, PlanDTO>,
+): { item: NotificationDTO; ids: string[] }[] {
+  const groups = new Map<string, NotificationDTO[]>();
+  for (const item of items) {
+    if (item.kind !== "someoneJoinedYourPlan" || !item.planId) continue;
+    const key = `${item.planId}:${/interested/i.test(item.body) ? "interested" : "joined"}`;
+    const list = groups.get(key) ?? [];
+    list.push(item);
+    groups.set(key, list);
+  }
+  const seen = new Set<string>();
+  const rows: { item: NotificationDTO; ids: string[] }[] = [];
+  for (const item of items) {
+    if (item.kind === "someoneJoinedYourPlan" && item.planId) {
+      const key = `${item.planId}:${/interested/i.test(item.body) ? "interested" : "joined"}`;
+      const group = groups.get(key) ?? [item];
+      if (group.length >= 2) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const title = planById.get(item.planId)?.title || titleFromBody(item.body);
+        const interested = /interested/i.test(item.body);
+        const first = group[0]!;
+        rows.push({
+          ids: group.map((n) => n.id),
+          item: {
+            ...first,
+            body: interested
+              ? `${group.length} people are interested in your plan "${title}"`
+              : `${group.length} people joined your plan "${title}"`,
+            readAt: group.every((n) => n.readAt !== null) ? first.readAt : null,
+          },
+        });
+        continue;
+      }
+    }
+    rows.push({ item, ids: [item.id] });
+  }
+  return rows;
 }
 
 function promptKicker(kind: NotificationKind): string {
@@ -335,10 +404,12 @@ function PlanPromptRow({
   item,
   plan,
   hideKicker = false,
+  onOpen,
 }: {
   item: NotificationDTO;
   plan?: PlanDTO;
   hideKicker?: boolean;
+  onOpen?: () => void;
 }) {
   const navigate = useNavigate();
   const title = plan?.title || titleFromBody(item.body);
@@ -348,7 +419,10 @@ function PlanPromptRow({
       <button
         type="button"
         className="notif-plan-open"
-        onClick={() => item.planId && navigate(`/plans/${item.planId}`, { state: { from: "notifications" } satisfies NavFromState })}
+        onClick={() => {
+          onOpen?.();
+          if (item.planId) navigate(`/plans/${item.planId}`, { state: { from: "notifications" } satisfies NavFromState });
+        }}
       >
         <PlanThumb plan={plan} />
         <span className="notif-plan-copy">
@@ -372,9 +446,11 @@ function PlanPromptRow({
 function CatchUpCard({
   items,
   planById,
+  onOpen,
 }: {
   items: NotificationDTO[];
   planById: Map<string, PlanDTO>;
+  onOpen: (id: string) => void;
 }) {
   return (
     <article className="notif-card notif-catchup">
@@ -383,7 +459,13 @@ function CatchUpCard({
       <p className="notif-catchup-copy">A tap each. Say yes and you can invite everyone back for the next one.</p>
       <div className="notif-list">
         {items.map((item) => (
-          <PlanPromptRow key={item.id} item={item} plan={item.planId ? planById.get(item.planId) : undefined} hideKicker />
+          <PlanPromptRow
+            key={item.id}
+            item={item}
+            plan={item.planId ? planById.get(item.planId) : undefined}
+            hideKicker
+            onOpen={() => onOpen(item.id)}
+          />
         ))}
       </div>
     </article>
@@ -393,10 +475,12 @@ function CatchUpCard({
 function NotifRow({
   item,
   digestPlans,
+  onOpen,
   onDismiss,
 }: {
   item: NotificationDTO;
   digestPlans: PlanDTO[];
+  onOpen?: () => void;
   onDismiss: () => void;
 }) {
   const href = item.kind === "appUpdate" ? null : hrefFor(item);
@@ -424,7 +508,7 @@ function NotifRow({
       )}
       <div className="notif-row-body">
         {item.kind === "weeklyFridayDigest" ? (
-          <DigestCopy body={item.body} planIds={item.planIds} digestPlans={digestPlans} />
+          <DigestCopy body={item.body} planIds={item.planIds} digestPlans={digestPlans} onOpen={onOpen} />
         ) : (
           <div className="notif-row-title">{item.body}</div>
         )}
@@ -456,7 +540,7 @@ function NotifRow({
   const rowClass = `notif-row${isGrabs ? " notif-row--grabs" : ""}${item.kind === "weeklyFridayDigest" ? " notif-row--digest" : ""}${item.readAt === null ? " is-unread" : ""}`;
   if (storeHref) {
     return (
-      <a href={storeHref} className={rowClass} target="_blank" rel="noreferrer">
+      <a href={storeHref} className={rowClass} target="_blank" rel="noreferrer" onClick={() => onOpen?.()}>
         {inner}
       </a>
     );
@@ -468,6 +552,7 @@ function NotifRow({
         to={href}
         state={linkState}
         className={rowClass}
+        onClick={() => onOpen?.()}
       >
         {inner}
       </Link>
@@ -535,32 +620,38 @@ const REQUEST_KINDS = new Set<NotificationKind>([
   "communityPostPending",
 ]);
 
-function parseDigest(body: string): { headline: string; items: string[] } {
+function parseDigest(body: string): { kicker: string; headline: string; items: string[] } {
   const withBreaks = body.replace(/\s*•\s*/g, "\n• ");
-  const items = withBreaks
+  const lines = withBreaks
     .split(/\n+/)
     .map((line) => line.trim())
+    .filter(Boolean);
+  const items = lines
     .filter((line) => /^[•\-*]/.test(line))
     .map((line) => line.replace(/^[•\-*]\s*/, "").trim())
     .filter(Boolean);
-  return { headline: "This week in Philly", items };
+  const headline = lines.find((line) => !/^[•\-*]/.test(line)) || "This week in Philly";
+  const kicker = /monday roundup/i.test(headline) ? "Monday roundup" : "Weekly roundup";
+  return { kicker, headline, items };
 }
 
 function DigestCopy({
   body,
   planIds,
   digestPlans,
+  onOpen,
 }: {
   body: string;
   planIds?: string[];
   digestPlans: PlanDTO[];
+  onOpen?: () => void;
 }) {
-  const { headline, items } = parseDigest(body);
+  const { kicker, headline, items } = parseDigest(body);
   const byTitle = new Map(digestPlans.map((p) => [p.title.trim().toLowerCase(), p.id]));
   const linkState: NavFromState = { from: "notifications" };
   return (
     <div className="notif-digest">
-      <p className="notif-digest-kicker">Weekend roundup</p>
+      <p className="notif-digest-kicker">{kicker}</p>
       <p className="notif-row-title">{headline}</p>
       {items.length > 0 ? (
         <ul className="notif-digest-list">
@@ -569,7 +660,7 @@ function DigestCopy({
             return (
               <li key={`${item}-${i}`}>
                 {planId ? (
-                  <Link className="notif-digest-item" to={`/plans/${planId}`} state={linkState}>
+                  <Link className="notif-digest-item" to={`/plans/${planId}`} state={linkState} onClick={() => onOpen?.()}>
                     {item}
                   </Link>
                 ) : (

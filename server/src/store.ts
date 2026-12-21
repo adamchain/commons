@@ -697,6 +697,10 @@ export interface NotificationRecord {
   dedupKey: string;
   createdAt: string;
   readAt: string | null;
+  /** Set when the person taps the notification. Separate from readAt. */
+  openedAt?: string | null;
+  /** Join alerts collapse into one row. Names stay in join order. */
+  groupNames?: string[];
 }
 
 /**
@@ -2415,6 +2419,30 @@ export const store = {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, Math.max(0, limit));
   },
+  findUnreadJoinAlert(userId: string, planId: string, interested: boolean): NotificationRecord | undefined {
+    return snapshot.notifications.find((n) => {
+      if (n.userId !== userId || n.planId !== planId || n.kind !== "someoneJoinedYourPlan") return false;
+      if (n.readAt !== null) return false;
+      return /interested/i.test(n.body) === interested;
+    });
+  },
+  updateNotification(row: NotificationRecord): void {
+    const index = snapshot.notifications.findIndex((n) => n.id === row.id);
+    if (index < 0) return;
+    snapshot.notifications[index] = row;
+    persist();
+    mongoMirror.upsertNotification(row);
+  },
+  markNotificationOpened(userId: string, notificationId: string): NotificationRecord | null {
+    const row = snapshot.notifications.find((n) => n.id === notificationId && n.userId === userId);
+    if (!row) return null;
+    if (!row.openedAt) {
+      row.openedAt = new Date().toISOString();
+      persist();
+      mongoMirror.upsertNotification(row);
+    }
+    return row;
+  },
   /** Insert a notification only if no record with the same dedupKey exists. */
   insertNotificationIfNew(input: Omit<NotificationRecord, "id" | "createdAt" | "readAt">): NotificationRecord | null {
     const existing = snapshot.notifications.find((n) => n.dedupKey === input.dedupKey);
@@ -2424,6 +2452,7 @@ export const store = {
       ...input,
       createdAt: new Date().toISOString(),
       readAt: null,
+      openedAt: null,
     };
     snapshot.notifications.push(row);
     persist();

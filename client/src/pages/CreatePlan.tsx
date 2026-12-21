@@ -82,14 +82,6 @@ const weekdayOf = (iso: string) => {
   return new Date(y, m - 1, d).getDay();
 };
 
-// Placeholder copy — pick one at random on mount (not on keystroke).
-const IDEA_PLACEHOLDERS = [
-  "Anyone down for a spontaneous dinner tonight?",
-  "Thinking about hitting a yoga class this week...",
-  "Would love to find a running buddy in Fishtown",
-  "Anyone want to check out that new wine bar on Passyunk?",
-];
-
 export function CreatePlanPage() {
   const { user } = useAuth();
   const [searchParams] = useSearchParams();
@@ -242,11 +234,8 @@ export function CreatePlanPage() {
     isThisWeek?: boolean;
   } | null>(null);
   type Path = CreateDraftPath;
-  const [path, setPath] = useState<Path>(startAsIdea ? "idea" : "plan");
-  useEffect(() => {
-    if (kindParam === "idea") setPath("idea");
-    else if (kindParam === "plan") setPath("plan");
-  }, [kindParam]);
+  // One compose form. An old idea link still opens it, with date, time, and place left flexible.
+  const path: Path = "plan";
 
   const skipDraft =
     Boolean(editingPlanId) ||
@@ -344,23 +333,6 @@ export function CreatePlanPage() {
     else navigate("/");
   };
 
-  const backFromForm = () => {
-    if (backToSourceId) {
-      navigate(`/plans/${backToSourceId}`);
-      return;
-    }
-    if (fromForumTag) {
-      navigate(`/forums/${fromForumTag}`, {
-        state: forumNav ?? { from: "messages", messagesTab: "interests" },
-      });
-      return;
-    }
-    if (communityId) {
-      leaveCreatePlan();
-      return;
-    }
-    leaveCreatePlan();
-  };
   // Replan source — read live from the URL / nav state on every submit so a
   // leftover "Do it again" id can't stick around after navigating to a fresh
   // /plans/new (same route often doesn't remount, so useState would go stale).
@@ -393,9 +365,6 @@ export function CreatePlanPage() {
     };
   }, [effectiveCommunityId]);
 
-  useEffect(() => {
-    if (path === "idea") window.scrollTo(0, 0);
-  }, [path]);
   const [invitedIds, setInvitedIds] = useState<Set<string>>(() => {
     const seed = new Set<string>();
     if (inviteUserId) seed.add(inviteUserId);
@@ -415,7 +384,7 @@ export function CreatePlanPage() {
   const [attemptedSubmit, setAttemptedSubmit] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const locationCardRef = useRef<HTMLDivElement>(null);
-  const dateCardRef = useRef<HTMLLabelElement>(null);
+  const dateCardRef = useRef<HTMLDivElement>(null);
   const dateInputRef = useRef<HTMLInputElement>(null);
   const capacityRowRef = useRef<HTMLDivElement>(null);
 
@@ -496,7 +465,6 @@ export function CreatePlanPage() {
           flyerAttachmentDataUrl: prev.flyerAttachmentDataUrl ?? null,
           chatEnabled: prev.chatEnabled !== false,
         }));
-        setPath("plan");
       })
       .catch(() => undefined);
     return () => {
@@ -562,7 +530,6 @@ export function CreatePlanPage() {
           markedFull: prev.markedFull === true,
         }));
         if (prev.capacity !== null || prev.flyerLinkUrl) setShowMore(true);
-        setPath("plan");
         setEditReady(true);
       })
       .catch(() => {
@@ -629,7 +596,6 @@ export function CreatePlanPage() {
           return next;
         });
         if (prev.capacity !== null) setShowMore(true);
-        setPath("plan");
         setEditReady(true);
       })
       .catch(() => {
@@ -691,7 +657,7 @@ export function CreatePlanPage() {
       ? "Enter a number of spots, or turn off the limit."
       : null;
   const titleError = !form.title.trim() ? "Give your plan a title." : null;
-  const photoError = path !== "idea" && !form.flyerDataUrl ? "A photo is required." : null;
+  const photoError = !form.flyerDataUrl ? "A photo is required." : null;
 
   // F.6 — flag exactly what's missing inline, next to the field, and scroll
   // it into view, instead of leaving the host to guess from a generic bottom
@@ -1102,79 +1068,6 @@ export function CreatePlanPage() {
     );
   }
 
-  const isIdea = path === "idea";
-
-  // Idea path renders a stripped-down form (single text input + a couple of
-  // collapsed optional disclosures). The full-form path below is the standard
-  // "Make a plan" experience.
-  if (isIdea) {
-    return (
-      <>
-        <IdeaForm
-          form={form}
-          setForm={setForm}
-          submit={submit}
-          retry={retry}
-          submitting={submitting}
-          error={error}
-          attemptedSubmit={attemptedSubmit}
-          toggleVibe={toggleVibe}
-          onBack={backFromForm}
-          onOpenLibrary={() => setShowCoverLib(true)}
-          onOpenFlyer={() => void openFlyerPicker()}
-          onClearFlyer={() => setForm((f) => ({ ...f, flyerDataUrl: null }))}
-          onOpenFlyerAttachment={() => void openFlyerAttachmentPicker()}
-          onClearFlyerAttachment={() => setForm((f) => ({ ...f, flyerAttachmentDataUrl: null }))}
-          onFetchLink={fetchLinkPreview}
-          linkBusy={linkBusy}
-          linkError={linkError}
-          inviteUserName={inviteUserName}
-          inviteNames={inviteNames}
-          invitedCount={invitedIds.size}
-          network={network}
-          invitedIds={invitedIds}
-          onToggleInvited={toggleInvited}
-          communityId={effectiveCommunityId}
-          communityName={communityName}
-          communityVisibility={communityVisibility}
-          onCommunityVisibilityChange={setCommunityVisibility}
-          arrive={Boolean(editingPlanId || lockFromId)}
-        />
-        <input
-          ref={flyerRef}
-          type="file"
-          accept="image/*"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) onFlyerPick(f);
-            if (flyerRef.current) flyerRef.current.value = "";
-          }}
-        />
-        <input
-          ref={flyerAttachmentRef}
-          type="file"
-          accept="image/*"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) onFlyerAttachmentPick(file);
-            if (flyerAttachmentRef.current) flyerAttachmentRef.current.value = "";
-          }}
-        />
-        {showCoverLib && (
-          <CoverLibraryModal
-            onPick={(url) => {
-              setForm((f) => ({ ...f, flyerDataUrl: url }));
-              setShowCoverLib(false);
-            }}
-          onClose={() => setShowCoverLib(false)}
-        />
-        )}
-        {coverCrop}
-      </>
-    );
-  }
 
   const essentialsDone = [
     form.title.trim(),
@@ -1351,84 +1244,157 @@ export function CreatePlanPage() {
           aria-invalid={Boolean(attemptedSubmit && (locationError || dateError || timeError)) || undefined}
         >
           <div className="plan-when-pair">
-            <label ref={dateCardRef} className="plan-when-field">
-              <span className="plan-summary-icon" aria-hidden="true"><CalendarDays size={18} /></span>
-              <span className="plan-when-copy">
-                <small>Date</small>
-                <strong className={form.isFlexibleDate || !form.date ? "is-placeholder" : undefined}>
-                  {form.isFlexibleDate
-                    ? form.isThisWeek
-                      ? "This week"
-                      : "Pick a day"
-                    : form.date
-                      ? formatPlanDate(form.date)
-                      : "Pick a day"}
-                </strong>
-              </span>
-              <input
-                ref={dateInputRef}
-                id="date"
-                className="plan-meta-native-input"
-                type="date"
-                min={today()}
-                value={form.isFlexibleDate ? "" : form.date}
-                aria-invalid={Boolean(dateError)}
-                onChange={(e) => {
-                  const nextDate = e.target.value;
-                  // Hard guard: never accept a past date even if the native
-                  // `min` is bypassed on some pickers.
-                  if (!nextDate || nextDate < today()) return;
-                  setForm((f) => ({ ...f, date: nextDate, isFlexibleDate: false, isThisWeek: false }));
-                }}
-              />
-            </label>
-            <label className="plan-when-field">
-              <span className="plan-summary-icon" aria-hidden="true"><Clock size={18} /></span>
-              <span className="plan-when-copy">
-                <small>Time</small>
-                <strong className={form.isFlexibleTime || !form.time ? "is-placeholder" : undefined}>
-                  {form.isFlexibleTime || !form.time
-                    ? "Pick a time"
-                    : formatPlanTime(form.time, false)}
-                </strong>
-              </span>
-              <TimePicker
-                id="time"
-                variant="overlay"
-                min={!form.isFlexibleDate && form.date === today() ? nowTime() : undefined}
-                value={form.time}
-                invalid={Boolean(timeError)}
-                onChange={(time) => {
-                  if (!time) return;
-                  setForm((f) => ({ ...f, time, isFlexibleTime: false }));
-                }}
-              />
-            </label>
+            <div ref={dateCardRef} className="plan-when-field">
+              <label className="plan-when-hit">
+                <span className="plan-summary-icon" aria-hidden="true"><CalendarDays size={18} /></span>
+                <span className="plan-when-copy">
+                  <small>Date</small>
+                  <strong className={form.isFlexibleDate || !form.date ? "is-placeholder" : undefined}>
+                    {form.isFlexibleDate
+                      ? "Flexible"
+                      : form.date
+                        ? formatPlanDate(form.date)
+                        : "Pick a day"}
+                  </strong>
+                </span>
+                <input
+                  ref={dateInputRef}
+                  id="date"
+                  className="plan-meta-native-input"
+                  type="date"
+                  min={today()}
+                  value={form.isFlexibleDate ? "" : form.date}
+                  disabled={form.isFlexibleDate}
+                  aria-invalid={Boolean(dateError)}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    // Hard guard: never accept a past date even if the native
+                    // `min` is bypassed on some pickers.
+                    if (!nextDate || nextDate < today()) return;
+                    setForm((f) => ({ ...f, date: nextDate, isFlexibleDate: false, isThisWeek: false }));
+                  }}
+                />
+              </label>
+              {!lockFromId && (
+                <FlexToggle
+                  variant="switch"
+                  active={form.isFlexibleDate}
+                  label="Flexible date"
+                  onClick={() =>
+                    setForm((f) => {
+                      const next = !f.isFlexibleDate;
+                      return next
+                        ? { ...f, isFlexibleDate: true, isThisWeek: false }
+                        : {
+                            ...f,
+                            isFlexibleDate: false,
+                            isThisWeek: false,
+                            date:
+                              f.date && f.date >= today() && f.date !== FLEXIBLE_DATE_PLACEHOLDER
+                                ? f.date
+                                : today(),
+                          };
+                    })
+                  }
+                />
+              )}
+            </div>
+            <div className="plan-when-field">
+              <label className="plan-when-hit">
+                <span className="plan-summary-icon" aria-hidden="true"><Clock size={18} /></span>
+                <span className="plan-when-copy">
+                  <small>Time</small>
+                  <strong className={form.isFlexibleTime || !form.time ? "is-placeholder" : undefined}>
+                    {form.isFlexibleTime
+                      ? "Flexible"
+                      : form.time
+                        ? formatPlanTime(form.time, false)
+                        : "Pick a time"}
+                  </strong>
+                </span>
+                {!form.isFlexibleTime && (
+                  <TimePicker
+                    id="time"
+                    variant="overlay"
+                    min={!form.isFlexibleDate && form.date === today() ? nowTime() : undefined}
+                    value={form.time}
+                    invalid={Boolean(timeError)}
+                    onChange={(time) => {
+                      if (!time) return;
+                      setForm((f) => ({ ...f, time, isFlexibleTime: false }));
+                    }}
+                  />
+                )}
+              </label>
+              {!lockFromId && (
+                <FlexToggle
+                  variant="switch"
+                  active={form.isFlexibleTime}
+                  label="Flexible time"
+                  onClick={() =>
+                    setForm((f) => {
+                      const next = !f.isFlexibleTime;
+                      return next
+                        ? { ...f, isFlexibleTime: true }
+                        : { ...f, isFlexibleTime: false, time: f.time || defaultPlanTime() };
+                    })
+                  }
+                />
+              )}
+            </div>
           </div>
           <div className="plan-summary-row plan-summary-row--place">
             <span className="plan-summary-icon" aria-hidden="true"><MapPin size={20} /></span>
             <span className="plan-summary-place">
               <small>Location</small>
-              <LocationAutocomplete
-                name={form.locationName}
-                address={form.locationAddress}
-                placeholder="Add a venue"
-                onChange={(v) => {
-                  setForm((f) => ({
-                    ...f,
-                    locationName: v.name,
-                    locationAddress: v.address,
-                    locationLat: v.lat,
-                    locationLng: v.lng,
-                    isFlexibleLocation: false,
-                  }));
-                }}
-              />
-              {formatVenueAddressLine(form.locationName, form.locationAddress) ? (
+              {form.isFlexibleLocation ? (
+                <strong className="is-placeholder">Flexible</strong>
+              ) : (
+                <LocationAutocomplete
+                  name={form.locationName}
+                  address={form.locationAddress}
+                  placeholder="Add a venue"
+                  onChange={(v) => {
+                    setForm((f) => ({
+                      ...f,
+                      locationName: v.name,
+                      locationAddress: v.address,
+                      locationLat: v.lat,
+                      locationLng: v.lng,
+                      isFlexibleLocation: false,
+                    }));
+                  }}
+                />
+              )}
+              {!form.isFlexibleLocation && formatVenueAddressLine(form.locationName, form.locationAddress) ? (
                 <em>{formatVenueAddressLine(form.locationName, form.locationAddress)}</em>
               ) : null}
             </span>
-            <Pencil size={17} aria-hidden="true" />
+            {!lockFromId ? (
+              <FlexToggle
+                variant="switch"
+                active={form.isFlexibleLocation}
+                label="Flexible location"
+                onClick={() =>
+                  setForm((f) => {
+                    const next = !f.isFlexibleLocation;
+                    return next
+                      ? {
+                          ...f,
+                          isFlexibleLocation: true,
+                          locationName: "",
+                          locationAddress: "",
+                          locationLat: undefined,
+                          locationLng: undefined,
+                          locationPlaceId: undefined,
+                        }
+                      : { ...f, isFlexibleLocation: false };
+                  })
+                }
+              />
+            ) : (
+              <Pencil size={17} aria-hidden="true" />
+            )}
           </div>
         </div>
         {(attemptedSubmit && locationError) || dateError || timeError ? (
@@ -1518,84 +1484,6 @@ export function CreatePlanPage() {
         </button>
 
         <div className="plan-optional-list" hidden={!showMore}>
-            {!lockFromId ? (
-              <>
-                <div className="plan-optional-row">
-                  <span>
-                    <strong>Flexible date</strong>
-                    <small>{form.isFlexibleDate ? "Anytime is fine" : "Locked to a day"}</small>
-                  </span>
-                  <FlexToggle
-                    variant="switch"
-                    active={form.isFlexibleDate}
-                    label="Flexible date"
-                    onClick={() =>
-                      setForm((f) => {
-                        const next = !f.isFlexibleDate;
-                        return next
-                          ? { ...f, isFlexibleDate: true, isThisWeek: false }
-                          : {
-                              ...f,
-                              isFlexibleDate: false,
-                              isThisWeek: false,
-                              date:
-                                f.date && f.date >= today() && f.date !== FLEXIBLE_DATE_PLACEHOLDER
-                                  ? f.date
-                                  : today(),
-                            };
-                      })
-                    }
-                  />
-                </div>
-                <div className="plan-optional-row">
-                  <span>
-                    <strong>Flexible time</strong>
-                    <small>{form.isFlexibleTime ? "Time stays open" : "Locked to a time"}</small>
-                  </span>
-                  <FlexToggle
-                    variant="switch"
-                    active={form.isFlexibleTime}
-                    label="Flexible time"
-                    onClick={() =>
-                      setForm((f) => {
-                        const next = !f.isFlexibleTime;
-                        return next
-                          ? { ...f, isFlexibleTime: true }
-                          : { ...f, isFlexibleTime: false, time: f.time || defaultPlanTime() };
-                      })
-                    }
-                  />
-                </div>
-                <div className="plan-optional-row">
-                  <span>
-                    <strong>Flexible location</strong>
-                    <small>{form.isFlexibleLocation ? "Decide the spot later" : "Venue is set"}</small>
-                  </span>
-                  <FlexToggle
-                    variant="switch"
-                    active={form.isFlexibleLocation}
-                    label="Flexible location"
-                    onClick={() =>
-                      setForm((f) => {
-                        const next = !f.isFlexibleLocation;
-                        return next
-                          ? {
-                              ...f,
-                              isFlexibleLocation: true,
-                              locationName: "",
-                              locationAddress: "",
-                              locationLat: undefined,
-                              locationLng: undefined,
-                              locationPlaceId: undefined,
-                            }
-                          : { ...f, isFlexibleLocation: false };
-                      })
-                    }
-                  />
-                </div>
-              </>
-            ) : null}
-
             <div className="plan-optional-row" ref={capacityRowRef}>
               <span>
                 <strong>Capacity</strong>
@@ -1951,610 +1839,6 @@ export function CreatePlanPage() {
         />
       )}
       {coverCrop}
-    </main>
-  );
-}
-
-type FormShape = {
-  title: string;
-  locationName: string;
-  locationAddress: string;
-  locationLat: number | undefined;
-  locationLng: number | undefined;
-  locationPlaceId: string | undefined;
-  neighborhoodId: string;
-  date: string;
-  time: string;
-  isFlexibleTime: boolean;
-  isFlexibleLocation: boolean;
-  isFlexibleDate: boolean;
-  isThisWeek: boolean;
-  vibes: VibeIcon[];
-  description: string;
-  visibility: PlanVisibility;
-  capacityOn: boolean;
-  capacity: string;
-  joinType: JoinType;
-  hideDetailsUntilJoined: boolean;
-  recurrence: Recurrence;
-  repeatDays: number[];
-  flyerDataUrl: string | null;
-  flyerAttachmentDataUrl: string | null;
-  flyerLinkUrl: string;
-  flyerLinkPreview: null | {
-    title?: string;
-    description?: string;
-    image?: string;
-    siteName?: string;
-  };
-  chatEnabled: boolean;
-  /** Network posts start as a hand-picked list. True shares with the whole network. */
-  networkEveryone: boolean;
-  markedFull: boolean;
-};
-
-/**
- * Just an Idea form — Figma builder: prompt, optional cover, interests, audience.
- */
-function IdeaForm({
-  form,
-  setForm,
-  submit,
-  retry,
-  submitting,
-  error,
-  attemptedSubmit,
-  toggleVibe,
-  onBack,
-  onOpenLibrary,
-  onOpenFlyer,
-  onClearFlyer,
-  onOpenFlyerAttachment,
-  onClearFlyerAttachment,
-  onFetchLink,
-  linkBusy,
-  linkError,
-  inviteUserName,
-  inviteNames,
-  invitedCount,
-  network,
-  invitedIds,
-  onToggleInvited,
-  communityId,
-  communityName,
-  communityVisibility,
-  onCommunityVisibilityChange,
-  arrive = false,
-}: {
-  form: FormShape;
-  setForm: (updater: (f: FormShape) => FormShape) => void;
-  submit: (event?: FormEvent) => void;
-  retry: () => void;
-  submitting: boolean;
-  error: string | null;
-  attemptedSubmit: boolean;
-  toggleVibe: (id: VibeIcon) => void;
-  onBack: () => void;
-  onOpenLibrary: () => void;
-  onOpenFlyer: () => void;
-  onClearFlyer: () => void;
-  onOpenFlyerAttachment: () => void;
-  onClearFlyerAttachment: () => void;
-  onFetchLink: (rawUrl: string) => Promise<void>;
-  linkBusy: boolean;
-  linkError: string | null;
-  inviteUserName: string | null;
-  inviteNames: string[];
-  invitedCount: number;
-  network: PublicUser[] | null;
-  invitedIds: Set<string>;
-  onToggleInvited: (id: string) => void;
-  communityId: string | null;
-  communityName: string | null;
-  communityVisibility: "public" | "community_only";
-  onCommunityVisibilityChange: (v: "public" | "community_only") => void;
-  arrive?: boolean;
-}) {
-  const [coverPickerOpen, setCoverPickerOpen] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [placeholderIdx] = useState(() => Math.floor(Math.random() * IDEA_PLACEHOLDERS.length));
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const ideaDateRef = useRef<HTMLInputElement>(null);
-  const dateMode: "specific" | "week" | "anytime" = form.isThisWeek
-    ? "week"
-    : form.isFlexibleDate
-      ? "anytime"
-      : "specific";
-
-  const openIdeaCalendar = () => {
-    const input = ideaDateRef.current;
-    if (!input) return;
-    try {
-      if (typeof input.showPicker === "function") {
-        input.showPicker();
-        return;
-      }
-    } catch {
-      /* showPicker can throw if the input isn't ready */
-    }
-    input.focus();
-    input.click();
-  };
-
-  const selectDateMode = (mode: "specific" | "week" | "anytime") => {
-    if (mode === "specific") {
-      setForm((f) => ({
-        ...f,
-        isFlexibleDate: false,
-        isThisWeek: false,
-        date: f.date && f.date >= today() && f.date !== FLEXIBLE_DATE_PLACEHOLDER ? f.date : today(),
-      }));
-      window.setTimeout(openIdeaCalendar, 80);
-      return;
-    }
-    if (mode === "week") {
-      setForm((f) => ({
-        ...f,
-        isFlexibleDate: false,
-        isThisWeek: true,
-        date: thisWeekAnchorDate(),
-      }));
-      return;
-    }
-    setForm((f) => ({
-      ...f,
-      isFlexibleDate: true,
-      isThisWeek: false,
-      date: today(),
-    }));
-  };
-
-  useEffect(() => {
-    if (attemptedSubmit && !form.title.trim()) {
-      textareaRef.current?.focus();
-      textareaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attemptedSubmit]);
-
-  const [keyboardInset, setKeyboardInset] = useState(0);
-  useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    const onResize = () => {
-      setKeyboardInset(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
-    };
-    onResize();
-    vv.addEventListener("resize", onResize);
-    vv.addEventListener("scroll", onResize);
-    return () => {
-      vv.removeEventListener("resize", onResize);
-      vv.removeEventListener("scroll", onResize);
-    };
-  }, []);
-
-  const titleMissing = attemptedSubmit && !form.title.trim();
-
-  return (
-    <main className={`app-shell app-shell--mid idea-form-page idea-builder${arrive ? " page-arrive" : ""}`}>
-      <header className="idea-form-header plan-builder-header">
-        <button type="button" className="back-circle" aria-label="Back" onClick={onBack}>
-          <ArrowLeft size={18} strokeWidth={2} aria-hidden="true" />
-        </button>
-        <div className="plan-builder-heading">
-          <span>Just an idea</span>
-          <strong>See who&apos;s down</strong>
-        </div>
-      </header>
-
-      <form id="idea-form" onSubmit={submit} className="idea-form">
-        <div className="idea-form-scroll">
-          {(inviteUserName || inviteNames.length > 0) && (
-            <div className="create-plan-invite-banner" role="note">
-              Inviting{" "}
-              <strong>{inviteUserName ?? inviteNames[0]}</strong>
-              {invitedCount > 1 ? ` + ${invitedCount - 1} more` : ""} once you post
-            </div>
-          )}
-
-          {communityId ? (
-            <div className="create-plan-invite-banner" role="note">
-              Posting to{" "}
-              <strong>{communityName ?? "your community"}</strong>
-              {" "}members ·{" "}
-              {communityVisibility === "community_only"
-                ? "Members only"
-                : "On the feed"}
-            </div>
-          ) : null}
-          {communityId ? (
-            <div className="create-community-tag">
-              <div className="seg-toggle" role="group" aria-label="Community visibility">
-                <button
-                  type="button"
-                  className={`seg-toggle-btn ${communityVisibility === "public" ? "is-active" : ""}`}
-                  onClick={() => onCommunityVisibilityChange("public")}
-                  aria-pressed={communityVisibility === "public"}
-                >
-                  Public
-                </button>
-                <button
-                  type="button"
-                  className={`seg-toggle-btn ${communityVisibility === "community_only" ? "is-active" : ""}`}
-                  onClick={() => onCommunityVisibilityChange("community_only")}
-                  aria-pressed={communityVisibility === "community_only"}
-                >
-                  Community only
-                </button>
-              </div>
-              <p className="create-community-tag-hint">
-                {communityVisibility === "public"
-                  ? "On the feed."
-                  : "Just members."}
-              </p>
-            </div>
-          ) : null}
-
-          <section className="idea-builder-prompt">
-            <div>
-              <span>Your idea</span>
-              <small>A short headline. You can make it a plan later.</small>
-            </div>
-            <textarea
-              ref={textareaRef}
-              className="idea-textarea"
-              placeholder={IDEA_PLACEHOLDERS[placeholderIdx]}
-              value={form.title}
-              maxLength={MAX_PLAN_TITLE_LEN}
-              aria-invalid={titleMissing}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, title: e.target.value.slice(0, MAX_PLAN_TITLE_LEN) }))
-              }
-              rows={3}
-            />
-            {form.title.length >= MAX_PLAN_TITLE_LEN - 15 && (
-              <p className="plan-title-hint">
-                {MAX_PLAN_TITLE_LEN - form.title.length === 0
-                  ? "That's the limit — keep the headline short."
-                  : `${MAX_PLAN_TITLE_LEN - form.title.length} characters left.`}
-              </p>
-            )}
-            {form.description.trim() ? (
-              <label className="idea-builder-details">
-                <span>Details</span>
-                <textarea
-                  className="idea-textarea"
-                  value={form.description}
-                  rows={4}
-                  onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-                />
-              </label>
-            ) : null}
-          </section>
-          {titleMissing && <p className="luma-inline-error">Add a few words about the idea.</p>}
-
-          <section className="plan-optional-wrap">
-          <button
-            type="button"
-            className="plan-optional-toggle"
-            onClick={() => setDetailsOpen((open) => !open)}
-            aria-expanded={detailsOpen}
-          >
-            <span>
-              <strong>Optional details</strong>
-              <small>When, venue, link, flyer, and category.</small>
-            </span>
-            <ChevronDown className={detailsOpen ? "is-open" : ""} size={20} />
-          </button>
-          {detailsOpen ? (
-          <div className="plan-optional-list">
-            <div className="plan-optional-row plan-optional-row--stack">
-              <span>
-                <strong>When</strong>
-                <small>
-                  {dateMode === "specific"
-                    ? form.date
-                      ? formatPlanDate(form.date)
-                      : "Pick a day"
-                    : dateMode === "week"
-                      ? "Sometime this week"
-                      : "Anytime"}
-                </small>
-              </span>
-              <select
-                className="plan-optional-input plan-optional-select"
-                aria-label="When"
-                value={dateMode}
-                onChange={(e) => selectDateMode(e.target.value as "specific" | "week" | "anytime")}
-              >
-                <option value="specific">A day</option>
-                <option value="week">This week</option>
-                <option value="anytime">Anytime</option>
-              </select>
-              {dateMode === "specific" && (
-                <div className="plan-when-pair plan-when-pair--nested">
-                  <label className="plan-when-field">
-                    <span className="plan-optional-icon" aria-hidden="true"><CalendarDays size={16} /></span>
-                    <span className="plan-when-copy">
-                      <small>Date</small>
-                      <strong className={!form.date ? "is-placeholder" : undefined}>
-                        {form.date ? formatPlanDate(form.date) : "Pick a day"}
-                      </strong>
-                    </span>
-                    <input
-                      ref={ideaDateRef}
-                      className="plan-meta-native-input"
-                      type="date"
-                      min={today()}
-                      value={form.date}
-                      onChange={(e) => {
-                        if (!e.target.value || e.target.value < today()) return;
-                        setForm((f) => ({ ...f, date: e.target.value, isFlexibleDate: false, isThisWeek: false }));
-                      }}
-                    />
-                  </label>
-                  <label className="plan-when-field">
-                    <span className="plan-optional-icon" aria-hidden="true"><Clock size={16} /></span>
-                    <span className="plan-when-copy">
-                      <small>Time</small>
-                      <strong className={form.isFlexibleTime || !form.time ? "is-placeholder" : undefined}>
-                        {form.isFlexibleTime || !form.time
-                          ? "Pick a time"
-                          : formatPlanTime(form.time, false)}
-                      </strong>
-                    </span>
-                    <TimePicker
-                      variant="overlay"
-                      value={form.time}
-                      onChange={(time) => {
-                        if (!time) return;
-                        setForm((f) => ({ ...f, time, isFlexibleTime: false }));
-                      }}
-                    />
-                  </label>
-                </div>
-              )}
-            </div>
-
-            <div className="plan-optional-row plan-optional-row--stack">
-              <span>
-                <strong>Venue</strong>
-                <small>{form.isFlexibleLocation ? "Anywhere is fine" : form.locationName || "Add a venue"}</small>
-              </span>
-              <span className="plan-optional-icon" aria-hidden="true"><MapPin size={16} /></span>
-              <div className="plan-optional-venue">
-                <LocationAutocomplete
-                  name={form.locationName}
-                  address={form.locationAddress}
-                  placeholder="Add a venue"
-                  onChange={(v) => {
-                    setForm((f) => ({
-                      ...f,
-                      locationName: v.name,
-                      locationAddress: v.address,
-                      locationLat: v.lat,
-                      locationLng: v.lng,
-                      isFlexibleLocation: !v.name.trim(),
-                    }));
-                  }}
-                />
-                {formatVenueAddressLine(form.locationName, form.locationAddress) ? (
-                  <em>{formatVenueAddressLine(form.locationName, form.locationAddress)}</em>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="plan-optional-row plan-optional-row--stack">
-              <span>
-                <strong>Link</strong>
-                <small>{form.flyerLinkPreview?.title || form.flyerLinkUrl || "Add a link"}</small>
-              </span>
-              <span className="plan-optional-icon" aria-hidden="true"><Link2 size={16} /></span>
-              <input
-                className="plan-optional-input"
-                type="url"
-                placeholder="https://…"
-                value={form.flyerLinkUrl}
-                onChange={(e) => setForm((f) => ({ ...f, flyerLinkUrl: e.target.value }))}
-                onBlur={(e) => void onFetchLink(e.target.value)}
-                disabled={linkBusy}
-              />
-              {linkBusy && <p className="form-help">Loading preview…</p>}
-              {linkError && <p className="link-preview-notice" role="status">{linkError}</p>}
-              {form.flyerLinkPreview && (
-                <div className="link-preview link-preview--form">
-                  {form.flyerLinkPreview.image && (
-                    <img src={form.flyerLinkPreview.image} alt="" className="link-preview-image" />
-                  )}
-                  <div className="link-preview-body">
-                    {form.flyerLinkPreview.siteName && (
-                      <div className="link-preview-site">{form.flyerLinkPreview.siteName}</div>
-                    )}
-                    {form.flyerLinkPreview.title && (
-                      <div className="link-preview-title">{form.flyerLinkPreview.title}</div>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-link"
-                    onClick={() => setForm((f) => ({ ...f, flyerLinkUrl: "", flyerLinkPreview: null }))}
-                  >
-                    Remove
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="plan-optional-row plan-optional-row--stack">
-              <span>
-                <strong>Flyer</strong>
-                <small>{form.flyerAttachmentDataUrl ? "Attached" : "Optional poster"}</small>
-              </span>
-              {form.flyerAttachmentDataUrl ? (
-                <div className="plan-optional-flyer">
-                  <img src={form.flyerAttachmentDataUrl} alt="Flyer preview" />
-                  <div>
-                    <button type="button" onClick={onOpenFlyerAttachment}>Replace</button>
-                    <button type="button" onClick={onClearFlyerAttachment}>Remove</button>
-                  </div>
-                </div>
-              ) : (
-                <button type="button" className="plan-optional-add" onClick={onOpenFlyerAttachment}>
-                  <span className="plan-optional-icon" aria-hidden="true"><ImagePlus size={16} /></span>
-                  Upload a flyer
-                  <ChevronRight size={16} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-
-            <div className="plan-optional-row plan-optional-row--stack">
-              <span>
-                <strong>Category</strong>
-                <small>Choose up to three interests.</small>
-              </span>
-              <div className="vibe-grid" role="group" aria-label="Interest tags">
-                {VIBE_OPTIONS.map((opt) => {
-                  const selected = form.vibes.includes(opt.id);
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className={`vibe-tile ${selected ? "is-selected" : ""}`}
-                      onClick={() => toggleVibe(opt.id)}
-                      aria-pressed={selected}
-                    >
-                      <span className="vibe-tile-label">{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-          ) : null}
-          </section>
-
-          <section id="create-plan-cover" className="idea-builder-cover">
-            {form.flyerDataUrl ? (
-              <div className="idea-builder-cover-preview">
-                <img src={form.flyerDataUrl} alt="" />
-                <button type="button" onClick={onOpenLibrary}>
-                  <ImagePlus size={17} /> Change cover
-                </button>
-                <button type="button" className="idea-builder-cover-remove" onClick={onClearFlyer}>
-                  Remove
-                </button>
-              </div>
-            ) : coverPickerOpen ? (
-              <div className="cover-picker idea-cover-picker">
-                <span className="cover-picker-title">Add a cover photo</span>
-                <div className="cover-picker-buttons">
-                  <button type="button" className="cover-btn" onClick={onOpenLibrary}>
-                    <ImagePlus size={16} strokeWidth={1.8} aria-hidden="true" />
-                    Library
-                  </button>
-                  <button type="button" className="cover-btn" onClick={onOpenFlyer}>
-                    Upload
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="idea-builder-add-cover"
-                onClick={() => setCoverPickerOpen(true)}
-              >
-                <span><ImagePlus size={21} /></span>
-                <span>
-                  <strong>Add a cover</strong>
-                  <small>Optional, but helpful for discovery.</small>
-                </span>
-                <ChevronRight size={18} />
-              </button>
-            )}
-          </section>
-
-          <section className="plan-builder-card">
-            <div className="plan-builder-card-head">
-              <h2>Visibility</h2>
-              <p>Choose who can see this idea.</p>
-            </div>
-            <div className="vis-pill-toggle" role="group" aria-label="Visibility">
-              <button
-                type="button"
-                className={`vis-pill ${form.visibility === "everyone" ? "is-active" : ""}`}
-                onClick={() => setForm((f) => ({ ...f, visibility: "everyone" }))}
-                aria-pressed={form.visibility === "everyone"}
-              >
-                <Globe size={15} strokeWidth={1.8} aria-hidden="true" />
-                Everyone
-              </button>
-              <button
-                type="button"
-                className={`vis-pill ${form.visibility === "network" ? "is-active" : ""}`}
-                onClick={() => setForm((f) => ({ ...f, visibility: "network", networkEveryone: false }))}
-                aria-pressed={form.visibility === "network"}
-              >
-                <Users size={15} strokeWidth={1.8} aria-hidden="true" />
-                My network
-              </button>
-            </div>
-            {form.visibility === "network" && (
-              <div className="settings-handpick">
-                <NetworkHandPick
-                  network={network}
-                  invitedIds={invitedIds}
-                  onToggle={onToggleInvited}
-                  everyone={form.networkEveryone}
-                  onEveryone={() => setForm((f) => ({ ...f, networkEveryone: !f.networkEveryone }))}
-                />
-              </div>
-            )}
-          </section>
-
-          <section className="plan-builder-settings">
-            <div>
-              <span>
-                <strong>Group chat</strong>
-                <small>People can talk once they&apos;re interested.</small>
-              </span>
-              <FlexToggle
-                variant="switch"
-                active={form.chatEnabled}
-                label={form.chatEnabled ? "On" : "Off"}
-                onClick={(e) => {
-                  e.preventDefault();
-                  setForm((f) => ({ ...f, chatEnabled: !f.chatEnabled }));
-                }}
-              />
-            </div>
-          </section>
-
-          <section className="idea-builder-make-real">
-            <span className="idea-builder-make-real-icon"><CalendarDays size={21} /></span>
-            <span>
-              <strong>Easy to make real later</strong>
-              <small>Add a date and place when enough people are interested.</small>
-            </span>
-          </section>
-
-          {error && (
-            <div className="form-error-banner">
-              <p className="error-text">{error}</p>
-              <button type="button" className="btn-link" onClick={retry} disabled={submitting}>
-                Try again
-              </button>
-            </div>
-          )}
-        </div>
-        <div
-          className="idea-form-cta"
-          style={keyboardInset > 0 ? { paddingBottom: 16 + keyboardInset } : undefined}
-        >
-          <button type="submit" className="btn btn-primary btn-block idea-primary-cta" disabled={submitting}>
-            {submitting ? "Posting…" : "Put it out there"}
-          </button>
-        </div>
-      </form>
     </main>
   );
 }

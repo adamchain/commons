@@ -14,39 +14,36 @@ import { evictInterestedFromClosedPlans } from "./planFull.js";
 
 const REMINDER_SENT = new Set<string>();
 let lastWeekendNudgeDay: string | null = null;
+let lastMondayRoundupDay: string | null = null;
 
-/** Thursday / Friday: highlight a few upcoming plans in the user’s hoods (best-effort). */
-export async function runWeekendNudgeIfWeekendEve(): Promise<void> {
-  const dow = new Date().getDay();
-  if (dow !== 4 && dow !== 5) return;
-  const dayKey = new Date().toISOString().slice(0, 10);
-  if (lastWeekendNudgeDay === dayKey) return;
-
-  const seen = new Set<string>();
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const horizon = new Date(today.getTime() + 4 * 24 * 60 * 60 * 1000);
-
-  const upcoming = store
+function upcomingNearbyPlans(horizonDays: number): PlanRecord[] {
+  const today = calendarDayInPlanZone();
+  const horizonDay = addCalendarDays(today, horizonDays);
+  return store
     .listPlans()
     .filter((p) => {
-      const ds = new Date(p.date);
-      ds.setHours(0, 0, 0, 0);
+      const day = p.date.slice(0, 10);
       return (
-        ds.getTime() >= today.getTime() &&
-        ds.getTime() <= horizon.getTime() &&
+        day >= today &&
+        day <= horizonDay &&
         !planHasEnded(p) &&
         !demoPlanHiddenFrom(p, null)
       );
     })
     .slice(0, 4);
+}
 
-  if (upcoming.length === 0) {
-    lastWeekendNudgeDay = dayKey;
-    return;
-  }
-
+async function sendNearbyDigest(opts: {
+  dayKey: string;
+  headline: string;
+  logEvent: string;
+  dedupPrefix: string;
+  horizonDays: number;
+}): Promise<boolean> {
+  const upcoming = upcomingNearbyPlans(opts.horizonDays);
+  if (upcoming.length === 0) return true;
   const lines = upcoming.map((p) => `• ${p.title}`).join("\n");
+  const seen = new Set<string>();
   for (const u of store.listUsers()) {
     if (seen.has(u.id)) continue;
     const hoods = u.neighborhoodIds?.length ? u.neighborhoodIds : u.neighborhoodId ? [u.neighborhoodId] : [];
@@ -55,17 +52,49 @@ export async function runWeekendNudgeIfWeekendEve(): Promise<void> {
     const near = upcoming.some((p) => set.has(p.neighborhoodId));
     if (!near) continue;
     seen.add(u.id);
-    store.log("nudge_weekend_sent", { userId: u.id });
+    store.log(opts.logEvent, { userId: u.id });
     await emit({
       userId: u.id,
       kind: "weeklyFridayDigest",
-      body: `This week in Philly\n${lines}`,
+      body: `${opts.headline}\n${lines}`,
       planIds: upcoming.map((p) => p.id),
-      dedupKey: `weeklyFridayDigest:${dayKey}:${u.id}`,
+      dedupKey: `${opts.dedupPrefix}:${opts.dayKey}:${u.id}`,
     });
     if (seen.size >= 80) break;
   }
+  return true;
+}
+
+/** Thursday / Friday: highlight a few upcoming plans in the user’s hoods (best-effort). */
+export async function runWeekendNudgeIfWeekendEve(): Promise<void> {
+  const when = weekdayHourInPlanZone(new Date().toISOString());
+  if (!when || (when.weekday !== 4 && when.weekday !== 5)) return;
+  const dayKey = calendarDayInPlanZone();
+  if (lastWeekendNudgeDay === dayKey) return;
+  await sendNearbyDigest({
+    dayKey,
+    headline: "This week in Philly",
+    logEvent: "nudge_weekend_sent",
+    dedupPrefix: "weeklyFridayDigest",
+    horizonDays: 4,
+  });
   lastWeekendNudgeDay = dayKey;
+}
+
+/** Monday: a roundup of plans coming up this week. */
+export async function runMondayRoundupIfMonday(): Promise<void> {
+  const when = weekdayHourInPlanZone(new Date().toISOString());
+  if (!when || when.weekday !== 1) return;
+  const dayKey = calendarDayInPlanZone();
+  if (lastMondayRoundupDay === dayKey) return;
+  await sendNearbyDigest({
+    dayKey,
+    headline: "Monday roundup",
+    logEvent: "nudge_monday_roundup_sent",
+    dedupPrefix: "mondayRoundup",
+    horizonDays: 7,
+  });
+  lastMondayRoundupDay = dayKey;
 }
 
 /** ~2 hours before start — one in-app reminder per user per plan. */
@@ -551,6 +580,7 @@ export function startNudgeSchedulers(): void {
     void runDidThisHappenPrompts().catch((e) => console.error(e));
     void runQuietPlanLifecycle().catch((e) => console.error(e));
     void runWeekendNudgeIfWeekendEve().catch((e) => console.error(e));
+    void runMondayRoundupIfMonday().catch((e) => console.error(e));
     // Looking-for recovery stays off. It retried the same dedup key every tick
     // and Mongo rejected the extra notification row.
   };

@@ -1735,13 +1735,36 @@ img.avatar {
 .plan-when-field {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 14px 10px 14px 14px;
+  cursor: pointer;
+}
+.plan-when-hit {
+  position: relative;
+  display: grid;
   grid-template-columns: 40px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   min-width: 0;
   margin: 0;
-  padding: 14px 12px 14px 14px;
   cursor: pointer;
+}
+.plan-when-field .flex-switch-col {
+  width: auto;
+  position: relative;
+  z-index: 5;
+}
+.plan-when-field .flex-switch-caption,
+.plan-summary-row--place .flex-switch-caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 .plan-when-field + .plan-when-field {
   border-left: 1px solid var(--line);
@@ -1793,6 +1816,7 @@ img.avatar {
 .plan-when-pair--nested .plan-optional-icon {
   background: var(--card);
 }
+.plan-when-hit .plan-meta-native-input,
 .plan-when-field .plan-meta-native-input {
   position: absolute;
   inset: 0;
