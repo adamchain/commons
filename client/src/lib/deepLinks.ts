@@ -2,6 +2,19 @@ import { App as CapacitorApp } from "@capacitor/app";
 import { noteAppLanding } from "./attribution";
 import { isNative } from "./platform";
 
+type DeepLinkNavigate = (path: string, opts?: { replace?: boolean }) => void;
+
+/** Latest router navigate. Updated on every listen call so route changes do not resubscribe. */
+let navigateTo: DeepLinkNavigate = () => undefined;
+/** Capacitor keeps lastURL for the whole process; read it only on the first listen. */
+let launchUrlConsumed = false;
+let listenerStarted = false;
+
+function currentAppPath(): string {
+  if (typeof window === "undefined") return "";
+  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+}
+
 /**
  * Turns a deep-link URL (universal link like `https://www.oncommons.co/plans/xyz?invite=ABC`,
  * or a custom scheme like `commons://plans/xyz?invite=ABC`) into an in-app
@@ -26,35 +39,59 @@ export function pathFromDeepLinkUrl(raw: string): string | null {
   return path || "/";
 }
 
+function openDeepLink(raw: string, replace = false) {
+  const path = pathFromDeepLinkUrl(raw);
+  if (!path) return;
+  noteAppLanding(path);
+  if (currentAppPath() === path) return;
+  navigateTo(path, replace ? { replace: true } : undefined);
+}
+
 /**
  * Wires up Capacitor's `appUrlOpen` (tapping a link while the app is running
  * or backgrounded) plus `getLaunchUrl` (cold start from a link) so a shared
  * plan link opens the app straight to that plan/invite instead of the feed.
  * No-ops on web — deep links there are just normal page loads.
+ *
+ * The listener stays mounted for the JS process. Re-running this on every
+ * route change used to call `getLaunchUrl()` again; iOS still returns the
+ * original universal link, which snapped the user back to that plan and made
+ * footer taps look dead.
  */
-export function listenForDeepLinks(navigate: (path: string, opts?: { replace?: boolean }) => void): () => void {
+export function listenForDeepLinks(navigate: DeepLinkNavigate): () => void {
+  navigateTo = navigate;
   if (!isNative()) return () => undefined;
+  if (listenerStarted) return () => undefined;
+  listenerStarted = true;
 
+  let cancelled = false;
   let removeListener: (() => void) | undefined;
-  const open = (raw: string, replace = false) => {
-    const path = pathFromDeepLinkUrl(raw);
-    if (!path) return;
-    noteAppLanding(path);
-    navigate(path, replace ? { replace: true } : undefined);
-  };
 
   void CapacitorApp.addListener("appUrlOpen", (event) => {
-    open(event.url);
+    openDeepLink(event.url);
   }).then((handle) => {
-    removeListener = () => handle.remove();
+    if (cancelled) {
+      void handle.remove();
+      return;
+    }
+    removeListener = () => {
+      void handle.remove();
+    };
   });
 
-  void CapacitorApp.getLaunchUrl()
-    .then((launch) => {
-      if (!launch?.url) return;
-      open(launch.url, true);
-    })
-    .catch(() => undefined);
+  if (!launchUrlConsumed) {
+    launchUrlConsumed = true;
+    void CapacitorApp.getLaunchUrl()
+      .then((launch) => {
+        if (!launch?.url) return;
+        openDeepLink(launch.url, true);
+      })
+      .catch(() => undefined);
+  }
 
-  return () => removeListener?.();
+  return () => {
+    cancelled = true;
+    removeListener?.();
+    listenerStarted = false;
+  };
 }

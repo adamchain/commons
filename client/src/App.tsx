@@ -237,9 +237,11 @@ function usePushOpenNavigation() {
 // (`appUrlOpen`). No-ops on web. See lib/deepLinks.ts.
 function useDeepLinkNavigation() {
   const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   useEffect(() => {
-    return listenForDeepLinks(navigate);
-  }, [navigate]);
+    return listenForDeepLinks((path, opts) => navigateRef.current(path, opts));
+  }, []);
 }
 
 // A pasted Commons plan link used to be a normal anchor, so iOS opened Safari
