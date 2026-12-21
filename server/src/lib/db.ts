@@ -10,7 +10,10 @@ export async function connectMongo(): Promise<void> {
     await mongoose.connect(uri, {
       maxPoolSize: 20,
       serverSelectionTimeoutMS: 15_000,
-      socketTimeoutMS: 60_000,
+      // Large base64 image payloads (user avatars, plan flyers, community covers)
+      // can take 2–3 minutes to stream from MongoDB. 0 = no socket-level timeout;
+      // our application-layer timeouts in hydrate.ts govern critical queries.
+      socketTimeoutMS: 0,
       // Production already has its indexes. Building them again on every boot
       // stalls deploys and can lock collections while the API is trying to start.
       autoIndex: false,
