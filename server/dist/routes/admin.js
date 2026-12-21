@@ -4,11 +4,13 @@ import { isAdminPhone } from "../lib/adminPhones.js";
 import { isGcsConfigured, listDefaultCatalog, parseDataUrl, uploadCoverImage } from "../lib/gcs.js";
 import { HELP_TICKET_SECTION_LABELS, store } from "../store.js";
 import { emit } from "../lib/notify.js";
-import { listAllUsers, findUserById, deleteUser, updateUser } from "../userRepo.js";
+import { listAllUsers, findUserById, findUsersByIds, deleteUser, updateUser } from "../userRepo.js";
 import { runBehaviorAgent, analyzeUserBehavior } from "../lib/behaviorAgent.js";
 import { communityCategoriesOf, normalizeCommunityCategory } from "../types/shared.js";
 import { buildAdminDashboard, buildCommunityDetail, buildGodView, sanitizeAdminDashboardView, } from "../lib/adminDashboard.js";
 import { buildCoverCatalog, invalidateCoverCatalogCache } from "../lib/coverCatalog.js";
+import { limitPlanTitle, MAX_PLAN_DESCRIPTION_LEN } from "../lib/planTitle.js";
+import { calendarDayFromIso, calendarDayInPlanZone, weekdayHourInPlanZone, zonedTimestamp } from "../lib/planTime.js";
 const adminRouter = Router();
 function adminApiToken() {
     const t = process.env.ADMIN_API_TOKEN?.trim();
@@ -59,27 +61,22 @@ async function requireAdmin(req, res, next) {
     next();
 }
 adminRouter.use(requireAdmin);
-function isoDay(d) {
-    return d.toISOString().slice(0, 10);
-}
 function addDays(iso, delta) {
     const d = new Date(`${iso}T12:00:00.000Z`);
     d.setUTCDate(d.getUTCDate() + delta);
-    return isoDay(d);
+    return calendarDayInPlanZone(d);
 }
 function emptyHeatmap() {
     return Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0));
 }
 function bumpHeatmap(matrix, iso) {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime()))
+    const slot = weekdayHourInPlanZone(iso);
+    if (!slot)
         return;
-    const day = d.getUTCDay();
-    const hr = d.getUTCHours();
-    matrix[day][hr] += 1;
+    matrix[slot.weekday][slot.hour] += 1;
 }
 function seriesLastNDays(n) {
-    const today = isoDay(new Date());
+    const today = calendarDayInPlanZone();
     const map = new Map();
     for (let i = n - 1; i >= 0; i--) {
         map.set(addDays(today, -i), 0);
@@ -160,6 +157,59 @@ adminRouter.get("/dashboard/communities/:id", async (req, res) => {
     }
     res.json(detail);
 });
+const BEHAVIOR_CACHE_MS = 30_000;
+let behaviorCache = null;
+function hoodNameMap() {
+    return new Map(store.listNeighborhoods().map((n) => [n.id, n.name]));
+}
+/** One pass over plans and RSVPs. The user table is not part of the overview payload. */
+function userDirectory(users, plans) {
+    const hoodName = hoodNameMap();
+    const hostedByUser = new Map();
+    for (const p of plans)
+        hostedByUser.set(p.creatorId, (hostedByUser.get(p.creatorId) ?? 0) + 1);
+    const rsvpsByUser = new Map();
+    for (const pa of store.listAllParticipations()) {
+        rsvpsByUser.set(pa.userId, (rsvpsByUser.get(pa.userId) ?? 0) + 1);
+    }
+    const neighborhoodOf = (u) => u.neighborhoodIds?.[0] ?? u.neighborhoodId ?? null;
+    return {
+        recentUsers: users.slice(0, 30).map((u) => {
+            const neighborhoodId = neighborhoodOf(u);
+            return {
+                id: u.id,
+                firstName: u.firstName || "—",
+                phoneNumber: u.phoneNumber,
+                neighborhoodId,
+                neighborhoodName: hoodName.get(neighborhoodId ?? "") ?? null,
+                onboardingComplete: u.onboardingComplete,
+                accountSource: u.accountSource ?? "verify",
+                interestsCount: (u.interests ?? []).length,
+                networkSize: u.networkIds?.length ?? 0,
+                createdAt: u.createdAt,
+            };
+        }),
+        userTable: users.map((u) => {
+            const neighborhoodId = neighborhoodOf(u);
+            return {
+                id: u.id,
+                firstName: u.firstName || "",
+                phoneNumber: u.phoneNumber,
+                neighborhoodId,
+                neighborhoodName: hoodName.get(neighborhoodId ?? "") ?? null,
+                onboardingComplete: u.onboardingComplete,
+                accountSource: u.accountSource ?? "verify",
+                interests: u.interests ?? [],
+                createdAt: u.createdAt,
+                plansHosted: hostedByUser.get(u.id) ?? 0,
+                rsvps: rsvpsByUser.get(u.id) ?? 0,
+            };
+        }),
+    };
+}
+function usersById() {
+    return new Map(store.listUsers().map((u) => [u.id, u]));
+}
 adminRouter.get("/summary", async (_req, res) => {
     const users = await listAllUsers();
     const plans = store.listPlans();
@@ -172,59 +222,78 @@ adminRouter.get("/summary", async (_req, res) => {
     const logs = store.listLogsRecent(100);
     const neighborhoods = store.listNeighborhoods();
     const hoodName = new Map(neighborhoods.map((n) => [n.id, n.name]));
-    const today = isoDay(new Date());
+    const today = calendarDayInPlanZone();
     const d7 = addDays(today, -6);
     const d14 = addDays(today, -13);
     const d30 = addDays(today, -29);
     const signupsByDay = seriesLastNDays(14);
     const plansByDay = seriesLastNDays(14);
     const heatmap = emptyHeatmap();
+    const since7 = new Date(zonedTimestamp(d7, "00:00:00")).toISOString();
+    const activeUserIds = new Set();
+    const engagedUsers = new Set();
+    let userMessageCount = 0;
+    let messages7d = 0;
+    let going = 0;
+    let interested = 0;
     for (const u of users) {
         bumpHeatmap(heatmap, u.createdAt);
-        const day = u.createdAt.slice(0, 10);
-        if (signupsByDay.has(day))
+        const day = calendarDayFromIso(u.createdAt);
+        if (day && signupsByDay.has(day))
             signupsByDay.set(day, (signupsByDay.get(day) ?? 0) + 1);
     }
     for (const p of plans) {
         bumpHeatmap(heatmap, p.createdAt);
-        const day = p.createdAt.slice(0, 10);
-        if (plansByDay.has(day))
+        const day = calendarDayFromIso(p.createdAt);
+        if (day && plansByDay.has(day))
             plansByDay.set(day, (plansByDay.get(day) ?? 0) + 1);
-    }
-    for (const m of messages)
-        bumpHeatmap(heatmap, m.createdAt);
-    for (const pa of parts)
-        bumpHeatmap(heatmap, pa.updatedAt);
-    const maxHeat = Math.max(1, ...heatmap.flat());
-    const usersInRange = (since) => users.filter((u) => u.createdAt >= since).length;
-    const plansInRange = (since) => plans.filter((p) => p.createdAt >= since).length;
-    const msgsInRange = (since) => messages.filter((m) => m.createdAt >= since).length;
-    const onboarded = users.filter((u) => u.onboardingComplete).length;
-    const seedUsers = users.filter((u) => u.accountSource === "seed").length;
-    const going = parts.filter((p) => p.state === "going").length;
-    const interested = parts.filter((p) => p.state === "interested").length;
-    const uniqueCreators = new Set(plans.map((p) => p.creatorId));
-    const dms = convs.filter((c) => c.type === "dm").length;
-    const groups = convs.filter((c) => c.type === "group").length;
-    const activeUserIds = new Set();
-    const since7 = addDays(today, -6) + "T00:00:00.000Z";
-    for (const m of messages) {
-        if (m.createdAt >= since7 && m.kind === "user")
-            activeUserIds.add(m.senderId);
-    }
-    for (const pa of parts) {
-        if (pa.updatedAt >= since7)
-            activeUserIds.add(pa.userId);
-    }
-    for (const p of plans) {
         if (p.createdAt >= since7)
             activeUserIds.add(p.creatorId);
     }
-    const userById = new Map(users.map((u) => [u.id, u]));
-    const signedUpWithActivity = users.filter((u) => {
-        const acts = store.listParticipationsForUser(u.id);
-        return acts.some((a) => a.state === "going" || a.state === "interested");
+    for (const m of messages) {
+        bumpHeatmap(heatmap, m.createdAt);
+        if (m.createdAt >= since7)
+            messages7d++;
+        if (m.kind === "user") {
+            userMessageCount++;
+            if (m.createdAt >= since7)
+                activeUserIds.add(m.senderId);
+        }
+    }
+    for (const pa of parts) {
+        bumpHeatmap(heatmap, pa.updatedAt);
+        if (pa.state === "going")
+            going++;
+        else if (pa.state === "interested")
+            interested++;
+        if (pa.state === "going" || pa.state === "interested")
+            engagedUsers.add(pa.userId);
+        if (pa.updatedAt >= since7)
+            activeUserIds.add(pa.userId);
+    }
+    const maxHeat = Math.max(1, ...heatmap.flat());
+    const usersInRange = (sinceDay) => users.filter((u) => {
+        const day = calendarDayFromIso(u.createdAt);
+        return !!day && day >= sinceDay;
     }).length;
+    const plansInRange = (sinceDay) => plans.filter((p) => {
+        const day = calendarDayFromIso(p.createdAt);
+        return !!day && day >= sinceDay;
+    }).length;
+    let onboarded = 0;
+    let seedUsers = 0;
+    let usersWithRsvp = 0;
+    for (const u of users) {
+        if (u.onboardingComplete)
+            onboarded++;
+        if (u.accountSource === "seed")
+            seedUsers++;
+        if (engagedUsers.has(u.id))
+            usersWithRsvp++;
+    }
+    const uniqueCreators = new Set(plans.map((p) => p.creatorId));
+    const dms = convs.filter((c) => c.type === "dm").length;
+    const groups = convs.filter((c) => c.type === "group").length;
     const hoodCounts = new Map();
     for (const u of users) {
         const hid = u.neighborhoodIds?.[0] ?? u.neighborhoodId;
@@ -260,7 +329,7 @@ adminRouter.get("/summary", async (_req, res) => {
             goingRsvps: going,
             interestedRsvps: interested,
             totalMessages: messages.length,
-            userMessages: messages.filter((m) => m.kind === "user").length,
+            userMessages: userMessageCount,
             groupChats: groups,
             dms: dms,
             planSuggestions: suggestions.length,
@@ -268,49 +337,50 @@ adminRouter.get("/summary", async (_req, res) => {
             feedbackDown: thumbDown,
             declines7d: declines.filter((d) => d.createdAt >= since7).length,
             wauProxy: activeUserIds.size,
-            usersWithRsvp: signedUpWithActivity,
+            usersWithRsvp,
         },
         ranges: {
             signups7d: usersInRange(d7),
             signups14d: usersInRange(d14),
             signups30d: usersInRange(d30),
             plans7d: plansInRange(d7),
-            messages7d: msgsInRange(since7),
+            messages7d,
         },
         series14d: {
             signups: [...signupsByDay.entries()].map(([date, count]) => ({ date, count })),
             plans: [...plansByDay.entries()].map(([date, count]) => ({ date, count })),
         },
-        heatmap: { matrix: heatmap, max: maxHeat, label: "UTC — signups, plans, messages, RSVPs" },
+        heatmap: { matrix: heatmap, max: maxHeat, label: "New York time — signups, plans, messages, RSVPs" },
         neighborhoodsTop,
         topInterests,
         recentLogs: logs.map((l) => ({ id: l.id, event: l.event, createdAt: l.createdAt })),
-        recentUsers: users.slice(0, 30).map((u) => ({
-            id: u.id,
-            firstName: u.firstName || "—",
-            phoneNumber: u.phoneNumber,
-            neighborhoodId: u.neighborhoodIds?.[0] ?? u.neighborhoodId,
-            neighborhoodName: hoodName.get(u.neighborhoodIds?.[0] ?? u.neighborhoodId ?? "") ?? null,
-            onboardingComplete: u.onboardingComplete,
-            accountSource: u.accountSource ?? "verify",
-            interestsCount: (u.interests ?? []).length,
-            networkSize: u.networkIds?.length ?? 0,
-            createdAt: u.createdAt,
-        })),
-        userTable: users.map((u) => ({
-            id: u.id,
-            firstName: u.firstName || "",
-            phoneNumber: u.phoneNumber,
-            neighborhoodId: u.neighborhoodIds?.[0] ?? u.neighborhoodId,
-            neighborhoodName: hoodName.get(u.neighborhoodIds?.[0] ?? u.neighborhoodId ?? "") ?? null,
-            onboardingComplete: u.onboardingComplete,
-            accountSource: u.accountSource ?? "verify",
-            interests: u.interests ?? [],
-            createdAt: u.createdAt,
-            plansHosted: plans.filter((p) => p.creatorId === u.id).length,
-            rsvps: store.listParticipationsForUser(u.id).length,
-        })),
     });
+});
+// GET /api/admin/users/search?q= — find accounts by name or phone (max 12).
+// Registered before /users/:id so "search" isn't treated as a user id.
+adminRouter.get("/users/search", async (req, res) => {
+    const q = (queryValue(req.query.q) ?? "").trim().toLowerCase();
+    if (q.length < 2) {
+        res.json({ users: [] });
+        return;
+    }
+    const digits = q.replace(/\D/g, "");
+    const users = await listAllUsers();
+    const matched = users
+        .filter((u) => {
+        const name = fullName(u).toLowerCase();
+        const phoneDigits = (u.phoneNumber ?? "").replace(/\D/g, "");
+        return (name.includes(q) ||
+            u.id.toLowerCase() === q ||
+            (digits.length >= 3 && phoneDigits.includes(digits)));
+    })
+        .slice(0, 12)
+        .map((u) => ({ id: u.id, name: fullName(u), phoneNumber: u.phoneNumber ?? null }));
+    res.json({ users: matched });
+});
+adminRouter.get("/directory", async (_req, res) => {
+    const users = await listAllUsers();
+    res.json(userDirectory(users, store.listPlans()));
 });
 // ---- Single user: full profile + activity (admin drill-down) ----
 adminRouter.get("/users/:id", async (req, res) => {
@@ -327,6 +397,12 @@ adminRouter.get("/users/:id", async (req, res) => {
             ? [u.neighborhoodId]
             : [];
     const allPlans = store.listPlans();
+    const planById = new Map(allPlans.map((p) => [p.id, p]));
+    const goingByPlan = new Map();
+    for (const pa of store.listAllParticipations()) {
+        if (pa.state === "going")
+            goingByPlan.set(pa.planId, (goingByPlan.get(pa.planId) ?? 0) + 1);
+    }
     const hosted = allPlans
         .filter((p) => p.creatorId === id)
         .sort((a, b) => (a.date < b.date ? 1 : -1))
@@ -335,20 +411,22 @@ adminRouter.get("/users/:id", async (req, res) => {
         title: p.title,
         date: p.date,
         cancelled: Boolean(p.cancelledAt),
-        goingCount: store.listParticipationsForPlan(p.id).filter((q) => q.state === "going").length,
+        goingCount: goingByPlan.get(p.id) ?? 0,
     }));
     const parts = store.listParticipationsForUser(id);
     const participations = [];
     for (const pa of parts) {
-        const plan = store.findPlanById(pa.planId);
+        const plan = planById.get(pa.planId);
         if (!plan || plan.creatorId === id)
             continue; // hosting shown separately
         participations.push({ planId: plan.id, title: plan.title, date: plan.date, state: pa.state });
     }
     participations.sort((a, b) => (a.date < b.date ? 1 : -1));
-    const messagesCount = store
-        .listAllMessages()
-        .filter((m) => m.senderId === id && m.kind === "user").length;
+    let messagesCount = 0;
+    for (const m of store.listAllMessages()) {
+        if (m.senderId === id && m.kind === "user")
+            messagesCount++;
+    }
     res.json({
         user: {
             id: u.id,
@@ -358,10 +436,6 @@ adminRouter.get("/users/:id", async (req, res) => {
             neighborhoodIds: hoodIds,
             neighborhoodNames: hoodIds.map((h) => hoodName.get(h) ?? h),
             interests: u.interests ?? [],
-            avatarSeed: u.avatarSeed,
-            avatarStyle: u.avatarStyle,
-            avatarPhotoDataUrl: u.avatarPhotoDataUrl ?? null,
-            avatarParams: u.avatarParams ?? null,
             accountSource: u.accountSource ?? "verify",
             onboardingComplete: u.onboardingComplete,
             createdAt: u.createdAt,
@@ -381,10 +455,304 @@ adminRouter.get("/users/:id", async (req, res) => {
         behavior: analyzeUserBehavior(u),
     });
 });
-adminRouter.get("/behavior", async (_req, res) => {
+// ---- Posts (plans) control ----
+// Admin oversight over any plan: view the roster, manually add or remove
+// attendees (bypassing capacity/approval), edit the core details, and
+// force-cancel or restore. Mirrors the host-only controls in routes/plans.ts
+// but without the host check, so support can fix up any post.
+function planChatOn(plan) {
+    return plan.chatEnabled !== false;
+}
+function fullName(user) {
+    if (!user)
+        return "Unknown";
+    const name = `${user.firstName ?? ""} ${user.lastName ?? ""}`.trim();
+    return name || "Unknown";
+}
+// Resolve a user by id first, then by E.164 phone (with or without the +).
+async function resolveUserLookup(lookup) {
+    const trimmed = lookup.trim();
+    if (!trimmed)
+        return null;
+    const byId = await findUserById(trimmed);
+    if (byId)
+        return byId;
+    const digits = trimmed.replace(/\D/g, "");
+    const users = await listAllUsers();
+    return (users.find((u) => u.phoneNumber === trimmed || u.phoneNumber === `+${digits}`) ?? null);
+}
+// GET /api/admin/plans?q=&includeCancelled= — searchable plan list.
+adminRouter.get("/plans", async (req, res) => {
+    const q = (queryValue(req.query.q) ?? "").trim().toLowerCase();
+    const includeCancelled = req.query.includeCancelled === "1" || req.query.includeCancelled === "true";
+    const plans = store.listPlans();
+    const creators = await findUsersByIds(Array.from(new Set(plans.map((p) => p.creatorId))));
+    const communityName = new Map(store.listCommunities().map((c) => [c.id, c.name]));
+    const rsvpCounts = new Map();
+    for (const pa of store.listAllParticipations()) {
+        const row = rsvpCounts.get(pa.planId) ?? { going: 0, interested: 0 };
+        if (pa.state === "going")
+            row.going += 1;
+        else if (pa.state === "interested")
+            row.interested += 1;
+        rsvpCounts.set(pa.planId, row);
+    }
+    let rows = plans.map((p) => {
+        const counts = rsvpCounts.get(p.id) ?? { going: 0, interested: 0 };
+        return {
+            id: p.id,
+            title: p.title,
+            date: p.date,
+            creatorId: p.creatorId,
+            creatorName: fullName(creators.get(p.creatorId)),
+            goingCount: counts.going,
+            interestedCount: counts.interested,
+            capacity: p.capacity ?? null,
+            cancelled: Boolean(p.cancelledAt),
+            feedPinned: Boolean(p.feedPinnedAt),
+            communityId: p.communityId ?? null,
+            communityName: p.communityId ? communityName.get(p.communityId) ?? null : null,
+        };
+    });
+    if (!includeCancelled)
+        rows = rows.filter((r) => !r.cancelled);
+    if (q) {
+        rows = rows.filter((r) => r.title.toLowerCase().includes(q) || r.creatorName.toLowerCase().includes(q));
+    }
+    rows.sort((a, b) => {
+        if (a.feedPinned !== b.feedPinned)
+            return a.feedPinned ? -1 : 1;
+        return a.date < b.date ? 1 : -1;
+    });
+    res.json({ plans: rows.slice(0, 200) });
+});
+// POST /api/admin/plans/:id/pin { pinned } — keep a plan at the top of the feed.
+adminRouter.post("/plans/:id/pin", (req, res) => {
+    const plan = store.findPlanById(String(req.params.id));
+    if (!plan) {
+        res.status(404).json({ error: "Plan not found" });
+        return;
+    }
+    const pinned = req.body?.pinned !== false;
+    store.updatePlan(plan.id, { feedPinnedAt: pinned ? new Date().toISOString() : null });
+    store.log("plan_feed_pinned", { planId: plan.id, pinned });
+    res.json({ ok: true, feedPinned: pinned });
+});
+// GET /api/admin/plans/:id — plan detail + full participant roster.
+adminRouter.get("/plans/:id", async (req, res) => {
+    const plan = store.findPlanById(String(req.params.id));
+    if (!plan) {
+        res.status(404).json({ error: "Plan not found" });
+        return;
+    }
+    const parts = store.listParticipationsForPlan(plan.id);
+    const coHostIds = plan.coHostIds ?? [];
+    const users = await findUsersByIds(Array.from(new Set([plan.creatorId, ...coHostIds, ...parts.map((p) => p.userId)])));
+    const participants = parts
+        .map((p) => ({
+        userId: p.userId,
+        name: fullName(users.get(p.userId)),
+        phoneNumber: users.get(p.userId)?.phoneNumber ?? null,
+        state: p.state,
+        isHost: p.userId === plan.creatorId,
+        isCoHost: coHostIds.includes(p.userId),
+        createdAt: p.createdAt ?? p.updatedAt,
+    }))
+        .sort((a, b) => {
+        if (a.isHost !== b.isHost)
+            return a.isHost ? -1 : 1;
+        if (a.state !== b.state)
+            return a.state === "going" ? -1 : 1;
+        return a.name.localeCompare(b.name);
+    });
+    res.json({
+        plan: {
+            id: plan.id,
+            title: plan.title,
+            description: plan.description ?? "",
+            date: plan.date,
+            time: plan.time,
+            locationName: plan.location?.name ?? "",
+            creatorId: plan.creatorId,
+            creatorName: fullName(users.get(plan.creatorId)),
+            capacity: plan.capacity ?? null,
+            joinType: plan.joinType ?? "open",
+            markedFull: plan.markedFull === true,
+            cancelled: Boolean(plan.cancelledAt),
+            cancelledAt: plan.cancelledAt ?? null,
+            communityId: plan.communityId ?? null,
+        },
+        participants,
+    });
+});
+// POST /api/admin/plans/:id/participants { user, state? } — manually add a user
+// (by id or phone). Bypasses capacity and approval, wires them into the group
+// chat, and notifies them.
+adminRouter.post("/plans/:id/participants", async (req, res) => {
+    const plan = store.findPlanById(String(req.params.id));
+    if (!plan) {
+        res.status(404).json({ error: "Plan not found" });
+        return;
+    }
+    const lookup = String(req.body?.user ?? "");
+    const state = req.body?.state === "interested" ? "interested" : "going";
+    if (!lookup.trim()) {
+        res.status(400).json({ error: "Provide a user id or phone number." });
+        return;
+    }
+    const user = await resolveUserLookup(lookup);
+    if (!user) {
+        res.status(404).json({ error: "No user found for that id or phone." });
+        return;
+    }
+    const already = store.findParticipation(plan.id, user.id);
+    store.upsertParticipation(plan.id, user.id, state);
+    if (state === "going" && planChatOn(plan)) {
+        store.ensureGroupConversation(plan.id, [plan.creatorId, user.id]);
+    }
+    const shouldNotify = user.id !== plan.creatorId && !plan.cancelledAt;
+    if (shouldNotify) {
+        await emit({
+            userId: user.id,
+            kind: "planInvite",
+            body: `You were added to "${plan.title}"`,
+            planId: plan.id,
+            dedupKey: `adminAdd:${plan.id}:${user.id}:${new Date().toISOString()}`,
+        });
+    }
+    store.log("admin_plan_participant_added", {
+        planId: plan.id,
+        userId: user.id,
+        state,
+        by: req.userId ?? "admin",
+        wasPresent: Boolean(already),
+    });
+    res.json({ ok: true, userId: user.id, name: fullName(user), state, notified: shouldNotify });
+});
+// DELETE /api/admin/plans/:id/participants/:userId — remove a participant.
+adminRouter.delete("/plans/:id/participants/:userId", (req, res) => {
+    const plan = store.findPlanById(String(req.params.id));
+    if (!plan) {
+        res.status(404).json({ error: "Plan not found" });
+        return;
+    }
+    const userId = String(req.params.userId);
+    if (userId === plan.creatorId) {
+        res.status(400).json({ error: "Can't remove the host — cancel the plan instead." });
+        return;
+    }
+    if (!store.findParticipation(plan.id, userId)) {
+        res.status(404).json({ error: "That user isn't on this plan." });
+        return;
+    }
+    store.deleteParticipation(plan.id, userId);
+    store.log("admin_plan_participant_removed", {
+        planId: plan.id,
+        userId,
+        by: req.userId ?? "admin",
+    });
+    res.json({ ok: true });
+});
+// PATCH /api/admin/plans/:id — edit the core details.
+adminRouter.patch("/plans/:id", (req, res) => {
+    const plan = store.findPlanById(String(req.params.id));
+    if (!plan) {
+        res.status(404).json({ error: "Plan not found" });
+        return;
+    }
+    const body = (req.body ?? {});
+    const patch = {};
+    if (typeof body.title === "string" && body.title.trim()) {
+        const nextDescription = typeof body.description === "string" ? body.description : plan.description;
+        const limited = limitPlanTitle(body.title, nextDescription);
+        patch.title = limited.title;
+        patch.description = limited.description;
+    }
+    else if (typeof body.description === "string") {
+        patch.description = body.description.slice(0, MAX_PLAN_DESCRIPTION_LEN);
+    }
+    if (typeof body.date === "string" && body.date.trim())
+        patch.date = body.date.trim();
+    if (typeof body.time === "string" && body.time.trim())
+        patch.time = body.time.trim();
+    if (typeof body.locationName === "string" && body.locationName.trim()) {
+        patch.location = { ...plan.location, name: body.locationName.trim().slice(0, 160) };
+    }
+    if (body.capacity !== undefined) {
+        if (body.capacity === null)
+            patch.capacity = null;
+        else if (typeof body.capacity === "number" && body.capacity > 0) {
+            patch.capacity = Math.floor(body.capacity);
+        }
+    }
+    if (body.joinType === "open" || body.joinType === "approve")
+        patch.joinType = body.joinType;
+    if (typeof body.markedFull === "boolean")
+        patch.markedFull = body.markedFull;
+    if (Object.keys(patch).length === 0) {
+        res.status(400).json({ error: "Nothing to update." });
+        return;
+    }
+    const updated = store.updatePlan(plan.id, patch);
+    store.log("admin_plan_edited", {
+        planId: plan.id,
+        fields: Object.keys(patch),
+        by: req.userId ?? "admin",
+    });
+    res.json({ ok: true, plan: updated });
+});
+// POST /api/admin/plans/:id/cancel — force-cancel and notify guests.
+adminRouter.post("/plans/:id/cancel", async (req, res) => {
+    const plan = store.findPlanById(String(req.params.id));
+    if (!plan) {
+        res.status(404).json({ error: "Plan not found" });
+        return;
+    }
+    if (plan.cancelledAt) {
+        res.json({ ok: true, alreadyCancelled: true });
+        return;
+    }
+    const actorId = req.userId ?? "admin";
+    store.updatePlan(plan.id, { cancelledAt: new Date().toISOString() });
+    const recipientIds = Array.from(new Set(store
+        .listParticipationsForPlan(plan.id)
+        .filter((p) => p.state === "going" || p.state === "interested")
+        .map((p) => p.userId)
+        .filter((id) => id !== actorId)));
+    for (const uid of recipientIds) {
+        await emit({
+            userId: uid,
+            kind: "planCancellation",
+            body: `"${plan.title}" was cancelled`,
+            planId: plan.id,
+            dedupKey: `planCancellation:${plan.id}:${uid}`,
+        });
+    }
+    store.log("admin_plan_cancelled", { planId: plan.id, by: actorId, notified: recipientIds.length });
+    res.json({ ok: true, notified: recipientIds.length });
+});
+// POST /api/admin/plans/:id/restore — clear a cancellation.
+adminRouter.post("/plans/:id/restore", (req, res) => {
+    const plan = store.findPlanById(String(req.params.id));
+    if (!plan) {
+        res.status(404).json({ error: "Plan not found" });
+        return;
+    }
+    store.updatePlan(plan.id, { cancelledAt: null });
+    store.log("admin_plan_restored", { planId: plan.id, by: req.userId ?? "admin" });
+    res.json({ ok: true });
+});
+adminRouter.get("/behavior", async (req, res) => {
     try {
+        const fresh = req.query.fresh === "1";
+        if (!fresh && behaviorCache && Date.now() - behaviorCache.at < BEHAVIOR_CACHE_MS) {
+            res.json(behaviorCache.report);
+            return;
+        }
         const users = await listAllUsers();
-        res.json(runBehaviorAgent(users));
+        const report = runBehaviorAgent(users, { fresh });
+        behaviorCache = { at: Date.now(), report };
+        res.json(report);
     }
     catch (err) {
         console.error("[admin] behavior agent failed", err);
@@ -459,7 +827,6 @@ adminRouter.get("/card-images", async (_req, res) => {
         console.error("[admin] cover catalog failed", err);
     }
     res.json({
-        images: store.listCardImages(),
         catalog,
         gcsConfigured: isGcsConfigured(),
     });
@@ -562,7 +929,7 @@ adminRouter.post("/card-images/seed-defaults", async (_req, res) => {
         added.push(store.addCardImage(def));
     }
     invalidateCoverCatalogCache();
-    res.json({ added: added.length, images: store.listCardImages() });
+    res.json({ added: added.length });
 });
 adminRouter.delete("/card-images/:id", (req, res) => {
     const ok = store.removeCardImage(req.params.id);
@@ -595,8 +962,9 @@ adminRouter.get("/communities", async (req, res) => {
     else {
         filtered.sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
     }
-    const rows = await Promise.all(filtered.map(async (c) => {
-        const organizer = await findUserById(c.organizerId);
+    const byUser = usersById();
+    const rows = filtered.map((c) => {
+        const organizer = byUser.get(c.organizerId);
         return {
             id: c.id,
             name: c.name,
@@ -612,7 +980,7 @@ adminRouter.get("/communities", async (req, res) => {
             submittedAt: c.submittedAt,
             creationStatus: c.creationStatus,
         };
-    }));
+    });
     res.json({ communities: rows });
 });
 // POST /api/admin/communities/:id/approve — goes live immediately.
@@ -794,9 +1162,10 @@ const REPORT_REASON_LABELS = {
 };
 adminRouter.get("/reports", async (_req, res) => {
     const rows = store.listReports();
-    const reports = await Promise.all(rows.map(async (r) => {
-        const reporter = await findUserById(r.reporterId);
-        const target = await findUserById(r.targetUserId);
+    const byUser = usersById();
+    const reports = rows.map((r) => {
+        const reporter = byUser.get(r.reporterId);
+        const target = byUser.get(r.targetUserId);
         const plan = r.planId ? store.findPlanById(r.planId) : undefined;
         return {
             id: r.id,
@@ -816,7 +1185,7 @@ adminRouter.get("/reports", async (_req, res) => {
             source: r.source ?? "report",
             contentKind: r.contentKind ?? null,
         };
-    }));
+    });
     res.json({ reports });
 });
 adminRouter.post("/reports/:id/review", (req, res) => {

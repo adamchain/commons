@@ -127,6 +127,7 @@ async function sendApnsTo(env, token, payload) {
         aps: {
             alert: { title: payload.title, body: payload.body },
             sound: "default",
+            ...(payload.category ? { category: payload.category } : {}),
         },
         ...(payload.data ?? {}),
     });

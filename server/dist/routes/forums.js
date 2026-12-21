@@ -7,6 +7,7 @@ import { userToPublic } from "./plans.js";
 import { INTEREST_EMOJI, INTEREST_LABELS, } from "../types/shared.js";
 import { textBlockedReason } from "../lib/contentFilter.js";
 import { isGcsConfigured, parseDataUrl, uploadCardImage } from "../lib/gcs.js";
+import { toImageUrl } from "../lib/imageCache.js";
 export const forumsRouter = Router();
 const MAX_POST_LENGTH = 4000;
 const MAX_REPLY_LENGTH = 2000;
@@ -53,7 +54,7 @@ function postDTO(post, users, viewerId, viewerIsAdmin) {
         interestTag: post.interestTag,
         author: publicFor(post.authorId, users),
         content: post.content,
-        imageUrl: post.imageUrl ?? null,
+        imageUrl: toImageUrl(post.imageUrl ?? null),
         isSponsored: post.isSponsored,
         sponsorName: post.sponsorName ?? null,
         createdAt: post.createdAt,
@@ -69,7 +70,7 @@ function replyDTO(reply, users) {
         postId: reply.postId,
         author: publicFor(reply.authorId, users),
         content: reply.content,
-        imageUrl: reply.imageUrl ?? null,
+        imageUrl: toImageUrl(reply.imageUrl ?? null),
         createdAt: reply.createdAt,
     };
 }

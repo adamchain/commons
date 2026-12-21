@@ -5,7 +5,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
 import { connectMongo } from "./lib/db.js";
-import { hydrateSnapshotFromMongo } from "./hydrate.js";
+import { hydrateImagesFromMongo, hydrateSnapshotFromMongo, restoreHappenedOutcomes } from "./hydrate.js";
 import { warmAdminDashboardLogs } from "./lib/adminDashboard.js";
 import { warmCoverCatalog } from "./lib/coverCatalog.js";
 import { adminAuthRouter } from "./routes/adminAuth.js";
@@ -37,6 +37,7 @@ import { startNudgeSchedulers } from "./lib/nudges.js";
 import { publicWebOrigin } from "./lib/publicOrigin.js";
 import { seedIfEmpty } from "./seed.js";
 import { ensureLaunchAccessCodes } from "./lib/accessCodes.js";
+import { findLiveCommunityBySlug, linkGatherCommunity } from "./lib/communityPublic.js";
 const app = express();
 app.disable("x-powered-by");
 // Railway (and most hosts) terminate TLS and set X-Forwarded-For. One hop
@@ -91,8 +92,23 @@ app.use((req, _res, next) => {
         rememberImageOrigin(`${proto}://${host}`);
     next();
 });
+let bootReady = false;
 app.get("/api/health", (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, ready: bootReady });
+});
+// Keep health and image bytes reachable while the snapshot loads. Every other
+// API waits so clients do not read an empty in-memory store, and so forum
+// routes cannot insert duplicate Mongo rows before hydrate finishes.
+app.use((req, res, next) => {
+    if (bootReady)
+        return next();
+    if (req.path === "/api/health" || req.path.startsWith("/api/img"))
+        return next();
+    if (req.path.startsWith("/api/")) {
+        res.status(503).json({ error: "Commons is starting", ready: false });
+        return;
+    }
+    next();
 });
 app.use("/api/img", imagesRouter);
 app.use("/api/admin/auth", adminAuthRouter);
@@ -129,23 +145,40 @@ app.get("/api/app/pixels", (_req, res) => {
         tiktokPixelId: pixelId("TIKTOK_PIXEL_ID", /^[A-Za-z0-9]{10,40}$/),
     });
 });
-// Universal links. A shared plan opens the installed app on that plan instead
-// of the public signup page. Must be application/json and must not redirect.
+// Universal links. A shared Commons URL opens the installed app instead of
+// Safari. Must be application/json and must not redirect. Apple's CDN fetches
+// this file; a 301 on the apex host is why a bare oncommons.co link can miss.
 const APPLE_APP_SITE_ASSOCIATION = {
     applinks: {
         apps: [],
         details: [
             {
                 appID: "WU33P9WH4C.com.oncommons.mvp",
+                appIDs: ["WU33P9WH4C.com.oncommons.mvp"],
                 paths: [
                     "NOT /plans/*/og-image.png",
                     "NOT /plans/*/calendar.ics",
+                    "NOT /communities/*/og-image.png",
+                    "NOT /og-image.png",
                     "NOT /api/*",
                     "NOT /admin",
                     "NOT /admin/*",
-                    "/plans/*",
-                    "/communities/*",
-                    "/profile/*",
+                    "NOT /assets/*",
+                    "NOT /.well-known/*",
+                    "*",
+                ],
+                components: [
+                    { "/": "/plans/*/og-image.png", exclude: true },
+                    { "/": "/plans/*/calendar.ics", exclude: true },
+                    { "/": "/communities/*/og-image.png", exclude: true },
+                    { "/": "/og-image.png", exclude: true },
+                    { "/": "/api/*", exclude: true },
+                    { "/": "/admin", exclude: true },
+                    { "/": "/admin/*", exclude: true },
+                    { "/": "/assets/*", exclude: true },
+                    { "/": "/.well-known/*", exclude: true },
+                    { "/": "/*" },
+                    { "/": "/" },
                 ],
             },
         ],
@@ -154,10 +187,31 @@ const APPLE_APP_SITE_ASSOCIATION = {
 function sendAppleAppSiteAssociation(_req, res) {
     res.setHeader("Content-Type", "application/json");
     res.setHeader("Cache-Control", "public, max-age=3600");
-    res.json(APPLE_APP_SITE_ASSOCIATION);
+    res.send(JSON.stringify(APPLE_APP_SITE_ASSOCIATION));
 }
 app.get("/.well-known/apple-app-site-association", sendAppleAppSiteAssociation);
 app.get("/apple-app-site-association", sendAppleAppSiteAssociation);
+// Android App Links. Fingerprints come from Play App Signing
+// (ANDROID_SHA256_CERT_FINGERPRINTS, comma-separated). Without them the file
+// still answers, and the app can be chosen by hand.
+app.get("/.well-known/assetlinks.json", (_req, res) => {
+    const fingerprints = (process.env.ANDROID_SHA256_CERT_FINGERPRINTS ?? "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) => /^[0-9A-F:]+$/i.test(item));
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.json([
+        {
+            relation: ["delegate_permission/common.handle_all_urls"],
+            target: {
+                namespace: "android_app",
+                package_name: "com.oncommons.mvp",
+                sha256_cert_fingerprints: fingerprints,
+            },
+        },
+    ]);
+});
 // Public. The installed app compares this to its own version on launch.
 app.get("/api/app/release", (_req, res) => {
     const version = process.env.APP_LATEST_VERSION?.trim() || "3.9";
@@ -199,6 +253,15 @@ if (isProduction) {
                 return;
             }
         }
+        const shortSlug = /^\/c\/([^/]+)\/?$/.exec(req.path);
+        if (shortSlug) {
+            const community = findLiveCommunityBySlug(decodeURIComponent(shortSlug[1] ?? ""));
+            if (community) {
+                res.setHeader("Cache-Control", "public, max-age=120");
+                res.type("html").send(injectCommunityMeta(indexHtml, community, publicOrigin(req)));
+                return;
+            }
+        }
         const communityId = communityIdFromDetailPath(req.path);
         if (communityId) {
             const community = store.findCommunityById(communityId);
@@ -235,25 +298,68 @@ function primeImages() {
             yield p.flyerDataUrl;
     })());
 }
-async function bootstrap() {
-    await connectMongo();
+async function finishBoot() {
+    const started = Date.now();
+    console.log("[boot] hydrating snapshot from Mongo…");
     // Mongo is the source of truth. After connecting, pull everything into the
     // in-memory snapshot so sync reads in `store` see prod data on a cold
     // container start. If Mongo isn't connected (no MONGODB_URI), the snapshot
     // keeps whatever it loaded from data.json (local dev).
-    await hydrateSnapshotFromMongo();
+    let hydrated = await hydrateSnapshotFromMongo();
+    for (let attempt = 2; !hydrated && attempt <= 3; attempt += 1) {
+        console.log(`[boot] hydrate retry ${attempt}/3…`);
+        hydrated = await hydrateSnapshotFromMongo();
+    }
+    if (!hydrated) {
+        console.error("[boot] hydrate failed — retrying in the background; API stays in starting mode");
+        setTimeout(() => {
+            void finishBoot().catch((err) => {
+                console.error("[boot] post-listen setup failed", err);
+            });
+        }, 15_000).unref?.();
+        return;
+    }
+    console.log("[boot] warming admin dashboard logs");
     warmAdminDashboardLogs();
     removeCommunitySubAccounts();
     // Idempotent — fills any missing InterestTag forum rows after hydrate (or
     // when Mongo is offline and the snapshot came from data.json).
     store.ensureForumsForInterests();
+    console.log("[boot] ensuring launch access codes");
     await ensureLaunchAccessCodes();
+    linkGatherCommunity();
+    console.log("[boot] seeding if empty");
     await seedIfEmpty();
-    startNudgeSchedulers();
+    startNudgeSchedulers({ deferMs: isProduction ? 60_000 : 0 });
     warmCoverCatalog();
+    await hydrateImagesFromMongo();
     primeImages();
-    app.listen(port, () => {
-        console.log(`Commons API listening on http://localhost:${port}`);
+    bootReady = true;
+    console.log(`[boot] ready in ${Date.now() - started}ms`);
+    // Category cleanup and happened-outcome restore write to Mongo. Run them
+    // after the API is serving so a slow scan cannot keep boot from finishing.
+    try {
+        const categoryMigrated = store.migrateCommunityCategories();
+        if (categoryMigrated)
+            console.log(`[boot] migrated ${categoryMigrated} community categories`);
+        const happenedRestored = await restoreHappenedOutcomes();
+        if (happenedRestored)
+            console.log(`[boot] restored ${happenedRestored} plan outcomes`);
+    }
+    catch (err) {
+        console.error("[boot] post-ready maintenance failed", err);
+    }
+}
+async function bootstrap() {
+    await connectMongo();
+    await new Promise((resolve) => {
+        app.listen(port, () => {
+            console.log(`Commons API listening on http://localhost:${port}`);
+            resolve();
+        });
+    });
+    void finishBoot().catch((err) => {
+        console.error("[boot] post-listen setup failed", err);
     });
 }
 bootstrap().catch((err) => {

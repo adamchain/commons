@@ -898,6 +898,7 @@ export async function buildAdminDashboard(viewerId, requested, saved = null) {
         convertedPairs,
         seedIds,
         from: scope.from,
+        to: scope.to,
         communityId: scope.communityId,
         neighborhoodId: scope.neighborhoodId,
         userOk: actorOk,
@@ -1235,6 +1236,40 @@ function buildHealth(input) {
             windowDays: input.windowDays,
         },
         onboarding: steps,
+        notificationOpens: notificationOpenCounts(input.from, input.to, input.seedIds, input.userOk),
+    };
+}
+function notificationOpenCounts(from, to, seedIds, userOk) {
+    const byKind = new Map();
+    let sent = 0;
+    let opened = 0;
+    for (const row of store.listAllNotifications()) {
+        if (seedIds.has(row.userId) || !userOk(row.userId))
+            continue;
+        if (!inRange(dayKeyFromIso(row.createdAt), from, to))
+            continue;
+        sent += 1;
+        const wasOpened = Boolean(row.openedAt);
+        if (wasOpened)
+            opened += 1;
+        const bucket = byKind.get(row.kind) ?? { sent: 0, opened: 0 };
+        bucket.sent += 1;
+        if (wasOpened)
+            bucket.opened += 1;
+        byKind.set(row.kind, bucket);
+    }
+    return {
+        sent,
+        opened,
+        openPct: pct(opened, sent),
+        byKind: [...byKind.entries()]
+            .map(([kind, counts]) => ({
+            kind,
+            sent: counts.sent,
+            opened: counts.opened,
+            openPct: pct(counts.opened, counts.sent),
+        }))
+            .sort((a, b) => b.sent - a.sent || a.kind.localeCompare(b.kind)),
     };
 }
 function onboardingSteps(users) {
@@ -1395,6 +1430,14 @@ function buildCommunityRows(weekStart, weekEnd, plans, posts, communityActivity,
                 continue;
             active.add(actor.userId);
         }
+        const joins = store.listCommunityMembers(c.id).filter((member) => {
+            const day = dayKeyFromIso(member.joinedAt);
+            if (!day || !week.has(day))
+                return false;
+            if (!includeSeed && store.findUserById(member.userId)?.accountSource === "seed")
+                return false;
+            return member.role !== "organizer";
+        }).length;
         return {
             id: c.id,
             name: c.name,
@@ -1402,6 +1445,9 @@ function buildCommunityRows(weekStart, weekEnd, plans, posts, communityActivity,
             isFounding: c.isFounding,
             hidden: Boolean(c.hiddenAt),
             members: membersOf(c.id),
+            joins,
+            slug: c.slug ?? null,
+            accessCode: c.accessCode ?? null,
             plans: plans.filter((p) => p.communityId === c.id).length,
             bulletinPosts: posts.filter((p) => p.communityId === c.id && !p.parentId).length,
             activeMembers: active.size,

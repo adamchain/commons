@@ -5,12 +5,15 @@ const NotificationSchema = new mongoose.Schema({
     kind: { type: String, required: true },
     body: { type: String, required: true },
     planId: { type: String },
+    planIds: { type: [String], default: undefined },
     conversationId: { type: String },
     profileUserId: { type: String },
     communityId: { type: String },
     dedupKey: { type: String, required: true },
     createdAt: { type: String, required: true },
     readAt: { type: String, default: null },
+    openedAt: { type: String, default: null },
+    groupNames: { type: [String], default: undefined },
 }, { collection: "notifications" });
 NotificationSchema.index({ id: 1 }, { unique: true });
 NotificationSchema.index({ userId: 1, createdAt: -1 });

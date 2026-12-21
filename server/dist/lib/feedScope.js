@@ -22,7 +22,45 @@ export function combinedNeighborhoodScope(me) {
     }
     return set.size > 0 ? [...set] : null;
 }
+/**
+ * Seeded fake accounts. A `verify` account is never demo, even if the phone
+ * looks like the old 555 block — that plan is a real member's.
+ * Rows from before `accountSource` existed are demo only when the phone is
+ * the fictional 555-555 seed block.
+ */
+export function isDemoAccount(user) {
+    if (!user)
+        return false;
+    if (user.accountSource === "verify")
+        return false;
+    if (user.accountSource === "seed")
+        return true;
+    return (user.phoneNumber ?? "").startsWith("+1555555");
+}
+/** Titles marked "(demo)" are sample plans, even when a real member posted them. */
+export function isMarkedDemoPlan(plan) {
+    return /\(\s*demo\s*\)/i.test(plan.title ?? "");
+}
+/**
+ * Off the live feed when the title is marked "(demo)", or when the host is a
+ * seed account. A real member's plan with a normal title stays up.
+ * `keepForHost` leaves the host a way to open their own marked plan and cancel it.
+ */
+export function demoPlanHiddenFrom(plan, viewer, opts) {
+    if (isMarkedDemoPlan(plan)) {
+        if (opts?.keepForHost && viewer && plan.creatorId === viewer.id)
+            return false;
+        return true;
+    }
+    if (viewer && (plan.creatorId === viewer.id || isDemoAccount(viewer)))
+        return false;
+    return isDemoAccount(store.findUserById(plan.creatorId));
+}
 export function planVisibleToViewer(plan, me) {
+    if (plan.expiredAt)
+        return false;
+    if (demoPlanHiddenFrom(plan, me))
+        return false;
     if (plan.creatorId !== me.id && store.isBlockedEitherWay(me.id, plan.creatorId)) {
         return false;
     }

@@ -4,13 +4,18 @@ import { isOnboardingFinished } from "../lib/onboarding.js";
 import { store } from "../store.js";
 import { findUserById, findUsersByIds } from "../userRepo.js";
 import { rankPlansForUser } from "../lib/recommend.js";
-import { combinedNeighborhoodScope, planVisibleToViewer, userHoods, } from "../lib/feedScope.js";
+import { combinedNeighborhoodScope, demoPlanHiddenFrom, planVisibleToViewer, userHoods, } from "../lib/feedScope.js";
 import { distanceMiles, userOrigin } from "../lib/geo.js";
+import { toImageUrl, fromImageUrl } from "../lib/imageCache.js";
 import { ALL_INTERESTS, } from "../types/shared.js";
-import { onPlanCreatedVenueNudge, notifyInterestedPlanLocked } from "../lib/nudges.js";
 import { emit } from "../lib/notify.js";
+import { joinAlertBody, joinAlertIsInterested } from "../lib/joinAlerts.js";
+import { notifyNewPlan } from "../lib/reach.js";
+import { expirePlanAndHandOff } from "../lib/nudges.js";
 import { forgetSpotWaitlist, notifySpotOpened, planIsClosed, syncPlanFullness, } from "../lib/planFull.js";
 import { canonicalPlanTime, planEndTimestamp, planHasEnded, planRequiresHostApproval, plansOverlap, FLEXIBLE_DATE_PLACEHOLDER, thisWeekAnchorDate } from "../lib/planTime.js";
+import { limitPlanTitle } from "../lib/planTitle.js";
+import { planDetailAccess, planHidesUntilJoined, planDayLabel, anonAttendee, redactedHost, } from "../lib/planVisibility.js";
 import { textBlockedReason } from "../lib/contentFilter.js";
 import { communityCreationBlockReason } from "../lib/communityAccess.js";
 import { unfurlLink } from "./linkPreview.js";
@@ -46,7 +51,9 @@ function communityPlanNotify(plan) {
 function normalizeFlyerDataUrl(raw) {
     if (typeof raw !== "string")
         return undefined;
-    const value = raw.trim();
+    // Editors re-send the cover they were shown; turn our proxy URL back into the
+    // original base64 so we store image bytes, not a link to ourselves.
+    const value = fromImageUrl(raw).trim();
     if (value.startsWith("data:image/") && value.length < 1_600_000)
         return value;
     // Cover library / GCS URLs — keep the exact string (don't re-serialize via
@@ -94,7 +101,7 @@ export function userToPublic(user) {
         neighborhoodId: user.neighborhoodId,
         avatarSeed: user.avatarSeed,
         avatarStyle: user.avatarStyle,
-        avatarPhotoDataUrl: user.avatarPhotoDataUrl,
+        avatarPhotoDataUrl: toImageUrl(user.avatarPhotoDataUrl),
         avatarParams: user.avatarParams,
     };
 }
@@ -145,7 +152,8 @@ export async function planSummary(plan, viewerId) {
             createdAt: s.createdAt,
         };
     });
-    return {
+    const access = planDetailAccess(plan, viewerId, mine?.state ?? null);
+    const dto = {
         id: plan.id,
         title: plan.title,
         creator: creator ? userToPublic(creator) : pu(plan.creatorId),
@@ -153,6 +161,8 @@ export async function planSummary(plan, viewerId) {
         neighborhoodId: plan.neighborhoodId,
         location: plan.location,
         createdAt: plan.createdAt,
+        lastMessageAt: store.findGroupConversationByPlan(plan.id)?.lastMessageAt ?? null,
+        feedPinned: Boolean(plan.feedPinnedAt),
         date: plan.date,
         time: plan.time,
         isFlexibleTime: plan.isFlexibleTime,
@@ -173,6 +183,9 @@ export async function planSummary(plan, viewerId) {
         communityVisibility: plan.communityId ? plan.communityVisibility ?? "public" : null,
         capacity: plan.capacity ?? null,
         joinType: plan.joinType ?? "open",
+        hideDetailsUntilJoined: plan.hideDetailsUntilJoined === true,
+        detailAccess: access,
+        dayLabel: planDayLabel(plan),
         markedFull: plan.markedFull === true,
         notifyInterestedWhenFull: plan.notifyInterestedWhenFull === true,
         isRecurring: plan.isRecurring ?? false,
@@ -183,7 +196,8 @@ export async function planSummary(plan, viewerId) {
         happenedOutcome: plan.happenedOutcome ?? null,
         chatEnabled: plan.chatEnabled !== false,
         chatKeptAt: plan.chatKeptAt ?? null,
-        flyerDataUrl: plan.flyerDataUrl,
+        flyerDataUrl: toImageUrl(plan.flyerDataUrl),
+        flyerAttachmentDataUrl: toImageUrl(plan.flyerAttachmentDataUrl),
         flyerLinkUrl: plan.flyerLinkUrl,
         flyerLinkPreview: plan.flyerLinkPreview,
         pendingTimeProposal: plan.pendingTimeProposal ?? null,
@@ -195,6 +209,48 @@ export async function planSummary(plan, viewerId) {
         myState: mine?.state ?? null,
         distanceMiles: null,
     };
+    return applyDetailAccess(dto, access);
+}
+/**
+ * Strip fields the viewer isn't allowed to see. Hidden fields come back EMPTY
+ * (empty string / empty array / null), never missing — the live iOS app reads
+ * plan.location.name, plan.creator.firstName, etc. without guards and would
+ * crash on undefined. New clients branch on `detailAccess` to show the lock UI.
+ */
+function applyDetailAccess(dto, access) {
+    if (access === "full")
+        return dto;
+    if (access === "approval_gated") {
+        // Venue name + counts stay; street address, map pin, and attendee
+        // identities are withheld until the host approves.
+        dto.location = { name: dto.location.name, address: "" };
+        dto.participants = {
+            going: dto.participants.going.map((_, i) => anonAttendee(dto.id, i)),
+            interested: dto.participants.interested.map((_, i) => anonAttendee(dto.id, 1000 + i)),
+        };
+        return dto;
+    }
+    // access === "hidden": only the title and day survive.
+    dto.creator = redactedHost(dto.id);
+    dto.coHosts = [];
+    dto.neighborhoodId = "";
+    dto.location = { name: "", address: "" };
+    dto.time = "";
+    dto.isFlexibleTime = true;
+    dto.endTime = undefined;
+    dto.isFlexibleLocation = true;
+    dto.description = undefined;
+    dto.tags = [];
+    dto.hostEmoji = "✨";
+    dto.capacity = null;
+    dto.flyerDataUrl = undefined;
+    dto.flyerAttachmentDataUrl = undefined;
+    dto.flyerLinkUrl = undefined;
+    dto.flyerLinkPreview = undefined;
+    dto.pendingTimeProposal = null;
+    dto.suggestions = [];
+    dto.participants = { going: [], interested: [] };
+    return dto;
 }
 // Public preview for the pre-signup tease (PRD §3.1).
 plansRouter.get("/preview", async (_req, res) => {
@@ -202,7 +258,7 @@ plansRouter.get("/preview", async (_req, res) => {
     today.setHours(0, 0, 0, 0);
     const upcoming = store
         .listPlans()
-        .filter((p) => new Date(p.date).getTime() >= today.getTime())
+        .filter((p) => new Date(p.date).getTime() >= today.getTime() && !demoPlanHiddenFrom(p, null))
         .slice(0, 6);
     const summaries = await Promise.all(upcoming.map((p) => planSummary(p, null)));
     res.json(summaries);
@@ -213,30 +269,42 @@ plansRouter.get("/preview", async (_req, res) => {
 // event essentials and live counts, matching the social share card.
 plansRouter.get("/:id/public", (req, res) => {
     const plan = store.findPlanById(req.params.id);
-    if (!plan) {
+    if (!plan || demoPlanHiddenFrom(plan, null)) {
         res.status(404).json({ error: "Not found" });
         return;
     }
-    const parts = store.listParticipationsForPlan(plan.id);
-    const host = store.findUserById(plan.creatorId);
+    // Time and venue are on the public page so a host can share the link.
+    // "Keep details private until people join" still withholds them.
+    const detailsHidden = plan.hideDetailsUntilJoined === true;
+    const hoodName = store.findNeighborhoodById(plan.neighborhoodId)?.name ?? null;
+    const flexiblePlace = plan.isFlexibleLocation === true || !plan.location?.name?.trim();
     const dto = {
         id: plan.id,
         title: plan.title,
         date: plan.date,
-        time: plan.time,
-        isFlexibleTime: plan.isFlexibleTime,
+        time: detailsHidden ? "" : plan.time,
+        isFlexibleTime: detailsHidden ? true : plan.isFlexibleTime,
         isFlexibleDate: plan.isFlexibleDate ?? false,
         isThisWeek: plan.isThisWeek ?? false,
-        isFlexibleLocation: plan.isFlexibleLocation ?? false,
-        locationName: plan.isFlexibleLocation ? "Flexible location" : plan.location?.name ?? "",
-        hostFirstName: host?.firstName ?? "A host",
+        isFlexibleLocation: detailsHidden ? true : flexiblePlace,
+        locationName: detailsHidden || flexiblePlace ? "" : plan.location.name,
+        locationAddress: detailsHidden || flexiblePlace ? "" : plan.location.address || "",
+        neighborhoodName: detailsHidden ? null : hoodName,
+        dayLabel: planDayLabel(plan),
+        hostFirstName: store.findUserById(plan.creatorId)?.firstName?.trim() || "A host",
         hostEmoji: plan.hostEmoji || "✨",
-        coverImage: coverUrlFor(plan),
-        description: plan.description?.trim() || undefined,
-        tags: plan.tags,
-        goingCount: parts.filter((p) => p.state === "going").length,
-        interestedCount: parts.filter((p) => p.state === "interested").length,
+        communityName: detailsHidden
+            ? null
+            : plan.communityId
+                ? store.findCommunityById(plan.communityId)?.name ?? null
+                : null,
+        coverImage: detailsHidden ? "" : coverUrlFor(plan),
+        description: detailsHidden ? undefined : plan.description,
+        tags: [],
+        goingCount: store.listParticipationsForPlan(plan.id).filter((p) => p.state === "going").length,
+        interestedCount: 0,
         cancelled: Boolean(plan.cancelledAt),
+        detailsHidden,
     };
     res.json(dto);
 });
@@ -269,7 +337,9 @@ plansRouter.get("/", requireAuth, async (req, res) => {
     const ranked = rankPlansForUser(me, candidates);
     const summaries = await Promise.all(ranked.map(async (plan) => {
         const dto = await planSummary(plan, userId);
-        dto.distanceMiles = distanceMiles(me, plan);
+        // Distance is a location signal — withhold it on a fully hidden plan.
+        if (dto.detailAccess !== "hidden")
+            dto.distanceMiles = distanceMiles(me, plan);
         return dto;
     }));
     res.json(summaries);
@@ -305,7 +375,7 @@ plansRouter.post("/", requireAuth, async (req, res) => {
         res.status(403).json({ error: "Finish setting up your profile before posting a plan" });
         return;
     }
-    const title = String(req.body?.title ?? "").trim();
+    const titleInput = String(req.body?.title ?? "").trim();
     const location = req.body?.location ?? {};
     const locationName = String(location.name ?? "").trim();
     const locationAddress = String(location.address ?? "").trim();
@@ -324,7 +394,10 @@ plansRouter.post("/", requireAuth, async (req, res) => {
     const isFlexibleDate = Boolean(req.body?.isFlexibleDate);
     const isThisWeek = Boolean(req.body?.isThisWeek) && !isFlexibleDate;
     const isFlexibleLocation = Boolean(req.body?.isFlexibleLocation);
-    const description = req.body?.description ? String(req.body.description).trim() : undefined;
+    const descriptionInput = req.body?.description ? String(req.body.description).trim() : undefined;
+    const limitedCopy = limitPlanTitle(titleInput, descriptionInput);
+    const title = limitedCopy.title;
+    const description = limitedCopy.description;
     const hostEmoji = String(req.body?.hostEmoji ?? "").trim() || "✨";
     // Prefer body, then profile, then nearest hood to venue coords. Never block
     // posting on a missing/invalid profile neighborhood (Flexible location and
@@ -372,7 +445,7 @@ plansRouter.post("/", requireAuth, async (req, res) => {
     const resolvedDate = isFlexibleDate
         ? FLEXIBLE_DATE_PLACEHOLDER
         : isThisWeek
-            ? (dateInput || thisWeekAnchorDate())
+            ? thisWeekAnchorDate()
             : dateInput;
     // Exact location is the default; Flexible is opt-in. Require a venue/place
     // name unless the host explicitly toggled flexible. Neighborhood is not
@@ -438,6 +511,7 @@ plansRouter.post("/", requireAuth, async (req, res) => {
     }
     // Capacity is a headcount. Approval is a separate choice: Interested until the host lets them in.
     const joinType = capacity !== null && req.body?.joinType === "approve" ? "approve" : "open";
+    const hideDetailsUntilJoined = req.body?.hideDetailsUntilJoined === true;
     // Co-hosts — "make a plan with X" co-creates with the picked person. Validate
     // they're real users, never include the creator, cap at a sane number.
     const rawCoHosts = Array.isArray(req.body?.coHostIds) ? req.body.coHostIds : [];
@@ -457,6 +531,8 @@ plansRouter.post("/", requireAuth, async (req, res) => {
         res.status(400).json({ error: "A photo is required." });
         return;
     }
+    // Optional event flyer/poster — distinct from the cover, shown on the plan.
+    const flyerAttachmentDataUrl = normalizeFlyerDataUrl(req.body?.flyerAttachmentDataUrl);
     // Optional shareable link. Preview text and image are fetched here, not
     // taken from the client, so a pasted link can't smuggle arbitrary content.
     let flyerLinkUrl;
@@ -487,27 +563,20 @@ plansRouter.post("/", requireAuth, async (req, res) => {
         communityVisibility,
         capacity,
         joinType,
+        hideDetailsUntilJoined,
         notifyInterestedWhenFull: false,
         isRecurring,
         lockedAt: null,
         flyerDataUrl,
+        flyerAttachmentDataUrl,
         flyerLinkUrl,
         flyerLinkPreview,
         chatEnabled: req.body?.chatEnabled !== false,
         audienceUserIds: audienceUserIds.length ? audienceUserIds : undefined,
     });
     store.upsertParticipation(plan.id, userId, "going");
-    // Co-hosts are committed + dropped into the group chat, and pinged that
-    // they're hosting it together.
     for (const coId of coHostIds) {
         store.upsertParticipation(plan.id, coId, "going");
-        await emit({
-            userId: coId,
-            kind: "planInvite",
-            body: `${me.firstName || "Someone"} made you a co-host of "${title}"`,
-            planId: plan.id,
-            dedupKey: `coHost:${plan.id}:${coId}`,
-        });
     }
     const newConv = planChatOn(plan)
         ? store.ensureGroupConversation(plan.id, [userId, ...coHostIds])
@@ -519,7 +588,9 @@ plansRouter.post("/", requireAuth, async (req, res) => {
     if (fromPlanId && fromPlanId !== plan.id) {
         const prevPlan = store.findPlanById(fromPlanId);
         const prevPart = store.findParticipation(fromPlanId, userId);
-        const concluded = Boolean(prevPlan?.cancelledAt) || (prevPlan ? planHasEnded(prevPlan) : false);
+        const concluded = Boolean(prevPlan?.cancelledAt) ||
+            Boolean(prevPlan?.expiredAt) ||
+            (prevPlan ? planHasEnded(prevPlan) : false);
         const mayReplan = Boolean(prevPlan) &&
             concluded &&
             (prevPlan.creatorId === userId || Boolean(prevPart));
@@ -544,37 +615,41 @@ plansRouter.post("/", requireAuth, async (req, res) => {
             if (newConv) {
                 store.createSystemMessage(newConv.id, `🔁 ${me.firstName || "The host"} planned "${title}" again — ${whenLabel}. Same crew, new date.`);
             }
-            for (const attId of prevAttendees) {
-                await emit({
-                    userId: attId,
-                    kind: "planInvite",
-                    body: `${me.firstName || "Someone"} is doing "${title}" again — you're in the group`,
-                    planId: plan.id,
-                    conversationId: newConv?.id,
-                    dedupKey: `replan:${plan.id}:${attId}`,
-                });
-            }
             store.log("plan_replanned", { planId: plan.id, fromPlanId, carried: prevAttendees.length });
         }
     }
     store.log("plan_created", { planId: plan.id, creatorId: userId, coHosts: coHostIds.length });
-    void onPlanCreatedVenueNudge(plan).catch((err) => console.error("[nudge] venue", err));
-    // Ping the organizer when a member (not the organizer) tags a plan to their
-    // community, so they know activity is landing on their events board.
-    if (communityId) {
-        const community = store.findCommunityById(communityId);
-        if (community && community.organizerId !== userId) {
-            await emit({
-                userId: community.organizerId,
-                kind: "communityPlanPosted",
-                body: `${me.firstName || "Someone"} posted "${title}" to ${community.name}`,
-                planId: plan.id,
-                communityId,
-                dedupKey: `communityPlanPosted:${plan.id}`,
-            });
-        }
-    }
     res.status(201).json(await planSummary(plan, userId));
+    void (async () => {
+        const hostName = me.firstName || "Someone";
+        await Promise.all(coHostIds.map((coId) => emit({
+            userId: coId,
+            kind: "planInvite",
+            body: `${hostName} made you a co-host of "${title}"`,
+            planId: plan.id,
+            dedupKey: `coHost:${plan.id}:${coId}`,
+        })));
+        if (fromPlanId && fromPlanId !== plan.id) {
+            const prevPlan = store.findPlanById(fromPlanId);
+            if (prevPlan) {
+                const prevAttendees = store
+                    .listParticipationsForPlan(fromPlanId)
+                    .filter((p) => p.state === "going" && p.userId !== userId)
+                    .map((p) => p.userId);
+                await Promise.all(prevAttendees.map((attId) => emit({
+                    userId: attId,
+                    kind: "planInvite",
+                    body: `${hostName} is doing "${title}" again — you're in the group`,
+                    planId: plan.id,
+                    conversationId: newConv?.id,
+                    dedupKey: `replan:${plan.id}:${attId}`,
+                })));
+            }
+        }
+        await notifyNewPlan(plan, me);
+    })().catch((err) => {
+        console.error("[plans] create notify failed", err instanceof Error ? err.message : err);
+    });
 });
 // Host-only patch for instant fields. Date/time are deliberately excluded —
 // those go through the `propose-time` / `apply-time` flow so participants get a
@@ -592,17 +667,19 @@ plansRouter.patch("/:id", requireAuth, async (req, res) => {
         return;
     }
     const patch = {};
-    if (req.body?.title !== undefined) {
-        const t = String(req.body.title).trim();
-        if (!t) {
+    if (req.body?.title !== undefined || req.body?.description !== undefined) {
+        const nextTitle = req.body?.title !== undefined ? String(req.body.title).trim() : plan.title;
+        if (!nextTitle) {
             res.status(400).json({ error: "Title can't be empty" });
             return;
         }
-        patch.title = t;
-    }
-    if (req.body?.description !== undefined) {
-        const d = String(req.body.description ?? "").trim();
-        patch.description = d || undefined;
+        const nextDescription = req.body?.description !== undefined ? String(req.body.description ?? "").trim() : plan.description;
+        const limited = limitPlanTitle(nextTitle, nextDescription);
+        if (req.body?.title !== undefined || limited.title !== plan.title)
+            patch.title = limited.title;
+        if (req.body?.description !== undefined || limited.description !== plan.description) {
+            patch.description = limited.description;
+        }
     }
     const filtered = textBlockedReason(typeof patch.title === "string" ? patch.title : undefined, typeof patch.description === "string" ? patch.description : undefined);
     if (filtered) {
@@ -693,6 +770,9 @@ plansRouter.patch("/:id", requireAuth, async (req, res) => {
     else if (req.body?.joinType === "approve" || req.body?.joinType === "open") {
         patch.joinType = req.body.joinType;
     }
+    if (typeof req.body?.hideDetailsUntilJoined === "boolean") {
+        patch.hideDetailsUntilJoined = req.body.hideDetailsUntilJoined;
+    }
     // 48h/24h "still full" notes are paused. Ignore the toggle from builds that still show it.
     patch.notifyInterestedWhenFull = false;
     if (req.body?.flyerDataUrl !== undefined) {
@@ -703,6 +783,16 @@ plansRouter.patch("/:id", requireAuth, async (req, res) => {
             const normalized = normalizeFlyerDataUrl(raw);
             if (normalized)
                 patch.flyerDataUrl = normalized;
+        }
+    }
+    if (req.body?.flyerAttachmentDataUrl !== undefined) {
+        const raw = req.body.flyerAttachmentDataUrl;
+        if (raw === null || raw === "")
+            patch.flyerAttachmentDataUrl = undefined;
+        else {
+            const normalized = normalizeFlyerDataUrl(raw);
+            if (normalized)
+                patch.flyerAttachmentDataUrl = normalized;
         }
     }
     if (req.body?.flyerLinkUrl !== undefined) {
@@ -729,9 +819,7 @@ plansRouter.patch("/:id", requireAuth, async (req, res) => {
     store.updatePlan(planId, patch);
     await syncPlanFullness(planId);
     const updated = store.findPlanById(planId);
-    if (wasHostClosed && updated.markedFull !== true) {
-        await notifySpotOpened(planId);
-    }
+    const reopenSpots = wasHostClosed && updated.markedFull !== true;
     if (venueChanged) {
         const stamp = new Date().toISOString();
         const venueLabel = updated.isFlexibleLocation
@@ -754,6 +842,11 @@ plansRouter.patch("/:id", requireAuth, async (req, res) => {
         }
     }
     res.json(await planSummary(updated, userId));
+    if (reopenSpots) {
+        void notifySpotOpened(planId).catch((err) => {
+            console.error("[plans] spot-open notify failed", err instanceof Error ? err.message : err);
+        });
+    }
 });
 // Host proposes a new date/time. The proposal is stored on the plan but the
 // real date/time don't move until the host applies — keeps participants from
@@ -904,6 +997,7 @@ plansRouter.post("/:id/invite", requireAuth, async (req, res) => {
     const isNetworkOnly = (plan.visibility ?? "everyone") === "network";
     let invited = 0;
     let hiddenForSome = false;
+    const pings = [];
     for (const id of userIds) {
         if (id === userId)
             continue;
@@ -920,17 +1014,19 @@ plansRouter.post("/:id/invite", requireAuth, async (req, res) => {
         const body = hidden
             ? `${inviterName} invited you to "${plan.title}" — it's private to ${creator?.firstName ?? "the host"}'s network, so add them to see it`
             : `${inviterName} invited you to "${plan.title}"`;
-        await emit({
+        pings.push({
             userId: id,
             kind: "planInvite",
             body,
             planId: plan.id,
-            // One invite ping per (plan, invitee) — re-inviting won't spam.
             dedupKey: `planInvite:${plan.id}:${id}`,
         });
         invited++;
     }
     res.json({ ok: true, invited, hiddenForSome });
+    void Promise.all(pings.map((p) => emit(p))).catch((err) => {
+        console.error("[plans] invite notify failed", err instanceof Error ? err.message : err);
+    });
 });
 plansRouter.post("/:id/suggestions", requireAuth, async (req, res) => {
     const userId = String(req.userId);
@@ -995,10 +1091,13 @@ plansRouter.post("/:id/lock", requireAuth, async (req, res) => {
     const timeRaw = String(req.body?.time ?? "").trim();
     const time = canonicalPlanTime(timeRaw) ?? timeRaw;
     const isFlexibleTime = Boolean(req.body?.isFlexibleTime);
-    const title = String(req.body?.title ?? "").trim();
-    const description = req.body?.description !== undefined
+    const titleInput = String(req.body?.title ?? "").trim();
+    const descriptionInput = req.body?.description !== undefined
         ? String(req.body.description).trim()
         : undefined;
+    const limitedCopy = limitPlanTitle(titleInput || plan.title, descriptionInput !== undefined ? descriptionInput : plan.description);
+    const title = titleInput ? limitedCopy.title : "";
+    const description = titleInput || descriptionInput !== undefined ? limitedCopy.description : undefined;
     const tagsInput = Array.isArray(req.body?.tags) ? req.body.tags : null;
     const tags = tagsInput
         ? Array.from(new Set(tagsInput
@@ -1065,6 +1164,16 @@ plansRouter.post("/:id/lock", requireAuth, async (req, res) => {
         isFlexibleLocation: false,
         ...flyerPatch,
     };
+    if (req.body?.flyerAttachmentDataUrl !== undefined) {
+        const raw = req.body.flyerAttachmentDataUrl;
+        if (raw === null || raw === "")
+            patch.flyerAttachmentDataUrl = undefined;
+        else {
+            const normalized = normalizeFlyerDataUrl(raw);
+            if (normalized)
+                patch.flyerAttachmentDataUrl = normalized;
+        }
+    }
     if (req.body?.flyerLinkUrl !== undefined) {
         const parsed = parseHttpUrl(req.body.flyerLinkUrl);
         if (parsed) {
@@ -1100,6 +1209,9 @@ plansRouter.post("/:id/lock", requireAuth, async (req, res) => {
     else if (req.body?.joinType === "approve" || req.body?.joinType === "open") {
         patch.joinType = req.body.joinType;
     }
+    if (typeof req.body?.hideDetailsUntilJoined === "boolean") {
+        patch.hideDetailsUntilJoined = req.body.hideDetailsUntilJoined;
+    }
     patch.notifyInterestedWhenFull = false;
     if (req.body?.neighborhoodId !== undefined) {
         const hood = store.resolveNeighborhoodId(String(req.body.neighborhoodId ?? "").trim());
@@ -1130,7 +1242,6 @@ plansRouter.post("/:id/lock", requireAuth, async (req, res) => {
     if (conv) {
         store.createSystemMessage(conv.id, `${hostName} locked in the plan — ${locationName}, ${dayLabel} · ${timeLabel}`);
     }
-    await notifyInterestedPlanLocked(updated, hostName);
     const creator = store.findUserById(updated.creatorId);
     const creatorNet = new Set(creator?.networkIds ?? []);
     const isNetworkOnly = (updated.visibility ?? "everyone") === "network";
@@ -1176,7 +1287,7 @@ plansRouter.get("/:id", requireAuth, async (req, res) => {
         res.status(401).json({ error: "Unauthorized" });
         return;
     }
-    if (plan.creatorId !== me.id && store.isBlockedEitherWay(me.id, plan.creatorId)) {
+    if (demoPlanHiddenFrom(plan, me, { keepForHost: true }) || (plan.creatorId !== me.id && store.isBlockedEitherWay(me.id, plan.creatorId))) {
         res.status(404).json({ error: "Plan not found" });
         return;
     }
@@ -1244,7 +1355,12 @@ plansRouter.put("/:id/participation", requireAuth, async (req, res) => {
     const previousState = existing?.state ?? null;
     store.upsertParticipation(planId, userId, state);
     forgetSpotWaitlist(planId, userId);
-    if (state === "going" || state === "interested") {
+    // The plan chat leaks the venue (lock-in / venue-change system messages), so
+    // when a plan withholds details until you join, only confirmed Going members
+    // get into the thread. Approval-gated applicants join via /approve once in.
+    const gatesDetails = planHidesUntilJoined(plan) || planRequiresHostApproval(plan);
+    const chatEligible = state === "going" || (state === "interested" && !gatesDetails);
+    if (chatEligible) {
         if (planChatOn(plan)) {
             const group = store.findGroupConversationByPlan(planId);
             if (group)
@@ -1258,37 +1374,13 @@ plansRouter.put("/:id/participation", requireAuth, async (req, res) => {
         from: previousState,
         to: state,
     });
-    // Host (and co-hosts) hear about a new Join or Interested. Copy names the
-    // action so the two aren't easy to mix up. Deduped once per person per action.
-    if ((state === "going" || state === "interested") &&
+    const shouldPingHosts = (state === "going" || state === "interested") &&
         previousState !== state &&
-        plan.creatorId !== userId) {
+        plan.creatorId !== userId;
+    if (shouldPingHosts) {
         const joiner = await findUserById(userId);
         const joinerName = joiner?.firstName || "Someone";
         const joined = state === "going";
-        const communityNote = communityPlanNotify(plan);
-        const body = joined
-            ? communityNote.name
-                ? `${joinerName} joined "${plan.title}" in ${communityNote.name}`
-                : `${joinerName} joined your plan "${plan.title}"`
-            : communityNote.name
-                ? `${joinerName} is interested in "${plan.title}" in ${communityNote.name}`
-                : `${joinerName} is interested in your plan "${plan.title}"`;
-        const dedupKey = joined
-            ? `someoneJoinedYourPlan:${plan.id}:${userId}`
-            : `planInterested:${plan.id}:${userId}`;
-        const hostIds = [plan.creatorId, ...(plan.coHostIds ?? []), ...communityNote.extraIds].filter((id, index, all) => id !== userId && all.indexOf(id) === index);
-        for (const hostId of hostIds) {
-            await emit({
-                userId: hostId,
-                kind: "someoneJoinedYourPlan",
-                body,
-                planId: plan.id,
-                profileUserId: userId,
-                ...(plan.communityId ? { communityId: plan.communityId } : {}),
-                dedupKey: hostId === plan.creatorId ? dedupKey : `${dedupKey}:${hostId}`,
-            });
-        }
         const conv = store.findGroupConversationByPlan(planId);
         if (conv) {
             store.createSystemMessage(conv.id, joined ? `${joinerName} joined` : `${joinerName} is interested`);
@@ -1296,6 +1388,46 @@ plansRouter.put("/:id/participation", requireAuth, async (req, res) => {
     }
     await syncPlanFullness(planId);
     res.json({ ok: true });
+    if (shouldPingHosts) {
+        void (async () => {
+            const joiner = await findUserById(userId);
+            const joinerName = joiner?.firstName || "Someone";
+            const joined = state === "going";
+            const communityNote = communityPlanNotify(plan);
+            const dedupKey = joined
+                ? `someoneJoinedYourPlan:${plan.id}:${userId}`
+                : `planInterested:${plan.id}:${userId}`;
+            const hostIds = [plan.creatorId, ...(plan.coHostIds ?? []), ...communityNote.extraIds].filter((id, index, all) => id !== userId && all.indexOf(id) === index);
+            await Promise.all(hostIds.map(async (hostId) => {
+                const open = store.findUnreadJoinAlert(hostId, plan.id, !joined);
+                if (open && joinAlertIsInterested(open.body) === !joined) {
+                    const names = [...(open.groupNames?.length ? open.groupNames : [open.body.split(" ")[0] || "Someone"])];
+                    if (!names.includes(joinerName))
+                        names.push(joinerName);
+                    store.updateNotification({
+                        ...open,
+                        body: joinAlertBody(names, plan.title, joined, communityNote.name ?? undefined),
+                        createdAt: new Date().toISOString(),
+                        profileUserId: userId,
+                        groupNames: names,
+                    });
+                    return;
+                }
+                await emit({
+                    userId: hostId,
+                    kind: "someoneJoinedYourPlan",
+                    body: joinAlertBody([joinerName], plan.title, joined, communityNote.name ?? undefined),
+                    planId: plan.id,
+                    profileUserId: userId,
+                    groupNames: [joinerName],
+                    ...(plan.communityId ? { communityId: plan.communityId } : {}),
+                    dedupKey: hostId === plan.creatorId ? dedupKey : `${dedupKey}:${hostId}`,
+                });
+            }));
+        })().catch((err) => {
+            console.error("[plans] join notify failed", err instanceof Error ? err.message : err);
+        });
+    }
 });
 // Approve-mode host control: promote an "interested" applicant to "going".
 // Only the host can call this. Rejects when the plan is full.
@@ -1360,10 +1492,20 @@ plansRouter.delete("/:id/participation", requireAuth, async (req, res) => {
     // drop a conscious act rather than a silent ghost. Skips when the host is
     // the one dropping (handled via cancel/transfer) and skips when the user
     // was only "interested" (tentative — not worth pinging).
-    if (existing?.state === "going") {
-        if (plan && plan.creatorId !== userId && !plan.cancelledAt) {
-            const leaver = await findUserById(userId);
-            const leaverName = leaver?.firstName || "Someone";
+    let leaverName = "";
+    if (existing?.state === "going" && plan && plan.creatorId !== userId && !plan.cancelledAt) {
+        const leaver = await findUserById(userId);
+        leaverName = leaver?.firstName || "Someone";
+        const conv = store.findGroupConversationByPlan(planId);
+        if (conv) {
+            store.createSystemMessage(conv.id, `${leaverName} can no longer make it`);
+        }
+    }
+    await syncPlanFullness(planId);
+    const after = store.findPlanById(planId);
+    res.json({ ok: true });
+    void (async () => {
+        if (existing?.state === "going" && plan && plan.creatorId !== userId && !plan.cancelledAt) {
             await emit({
                 userId: plan.creatorId,
                 kind: "someoneJoinedYourPlan",
@@ -1371,11 +1513,6 @@ plansRouter.delete("/:id/participation", requireAuth, async (req, res) => {
                 planId: plan.id,
                 dedupKey: `dropOut:${plan.id}:${userId}:${Date.now()}`,
             });
-            const conv = store.findGroupConversationByPlan(planId);
-            if (conv) {
-                store.createSystemMessage(conv.id, `${leaverName} can no longer make it`);
-            }
-            // Spot reopened on a previously-full plan — nudge the host to fill it.
             if (wasFull) {
                 await emit({
                     userId: plan.creatorId,
@@ -1386,37 +1523,29 @@ plansRouter.delete("/:id/participation", requireAuth, async (req, res) => {
                 });
             }
         }
-    }
-    await syncPlanFullness(planId);
-    const after = store.findPlanById(planId);
-    // A capacity plan that hadn't been flagged full yet still opened a seat.
-    // Flagged ones already notified inside the fullness sync.
-    if (existing?.state === "going" &&
-        after &&
-        wasFull &&
-        !wasCapacityClosed &&
-        !planIsClosed(after)) {
-        await notifySpotOpened(planId);
-    }
-    // Still closed (the host marked it full). The seat didn't open, but people
-    // already waiting should know someone left. Anyone just taken off got that
-    // note from the fullness sync, so they aren't pinged twice.
-    if (existing?.state === "going" && after && planIsClosed(after)) {
-        const stamp = Date.now();
-        const skip = new Set([userId, after.creatorId, ...(after.coHostIds ?? [])]);
-        for (const id of waitlistBefore) {
-            if (skip.has(id))
-                continue;
-            await emit({
+        if (existing?.state === "going" &&
+            after &&
+            wasFull &&
+            !wasCapacityClosed &&
+            !planIsClosed(after)) {
+            await notifySpotOpened(planId);
+        }
+        if (existing?.state === "going" && after && planIsClosed(after)) {
+            const stamp = Date.now();
+            const skip = new Set([userId, after.creatorId, ...(after.coHostIds ?? [])]);
+            await Promise.all([...waitlistBefore]
+                .filter((id) => !skip.has(id))
+                .map((id) => emit({
                 userId: id,
                 kind: "planSpotReopen",
                 body: `Someone dropped out of "${after.title}". Keep an eye out in case a spot opens.`,
                 planId,
                 dedupKey: `planDropWatch:${planId}:${id}:${stamp}`,
-            });
+            })));
         }
-    }
-    res.json({ ok: true });
+    })().catch((err) => {
+        console.error("[plans] drop-out notify failed", err instanceof Error ? err.message : err);
+    });
 });
 // Host transfer — current host hands the plan to another going participant.
 // Used when the host needs to drop out but doesn't want to cancel the plan.
@@ -1464,14 +1593,16 @@ plansRouter.post("/:id/transfer-host", requireAuth, async (req, res) => {
     store.deleteParticipation(planId, userId);
     store.recordDropOut(userId, planId, outgoing?.state ?? "going");
     store.log("plan_host_transferred", { planId, from: userId, to: newHostId });
-    await emit({
+    res.json({ ok: true, newHostId });
+    void emit({
         userId: newHostId,
         kind: "someoneJoinedYourPlan",
         body: `You're hosting "${plan.title}" now`,
         planId: plan.id,
         dedupKey: `hostTransfer:${plan.id}:${newHostId}`,
+    }).catch((err) => {
+        console.error("[plans] transfer notify failed", err instanceof Error ? err.message : err);
     });
-    res.json({ ok: true, newHostId });
 });
 // Host puts hosting "up for grabs" instead of cancelling — anyone who's in can
 // claim it. Notifies participants + drops a system message in the chat.
@@ -1497,21 +1628,20 @@ plansRouter.post("/:id/up-for-grabs", requireAuth, async (req, res) => {
         const conv = store.ensureGroupConversation(planId, [plan.creatorId]);
         store.createSystemMessage(conv.id, `${host?.firstName ?? "The host"} can't make it — this plan is up for grabs. Tap "Take over hosting" to keep it alive.`);
     }
-    for (const p of store.listParticipationsForPlan(planId)) {
-        if (p.userId === userId)
-            continue;
-        if (p.state !== "going" && p.state !== "interested")
-            continue;
-        await emit({
-            userId: p.userId,
-            kind: "planUpForGrabs",
-            body: `"${plan.title}" needs a new host — tap to take over hosting`,
-            planId: plan.id,
-            dedupKey: `upForGrabs:${plan.id}:${p.userId}`,
-        });
-    }
     store.log("plan_up_for_grabs", { planId, by: userId });
     res.json(await planSummary(store.findPlanById(planId), userId));
+    void Promise.all(store
+        .listParticipationsForPlan(planId)
+        .filter((p) => p.userId !== userId && (p.state === "going" || p.state === "interested"))
+        .map((p) => emit({
+        userId: p.userId,
+        kind: "planUpForGrabs",
+        body: `"${plan.title}" needs a new host — tap to take over hosting`,
+        planId: plan.id,
+        dedupKey: `upForGrabs:${plan.id}:${p.userId}`,
+    }))).catch((err) => {
+        console.error("[plans] up-for-grabs notify failed", err instanceof Error ? err.message : err);
+    });
 });
 // Any going/interested participant claims an up-for-grabs plan and becomes the
 // new host. The old host drops to a participant.
@@ -1544,15 +1674,17 @@ plansRouter.post("/:id/claim-host", requireAuth, async (req, res) => {
         const conv = store.ensureGroupConversation(planId, [userId]);
         store.createSystemMessage(conv.id, `${newHost?.firstName ?? "Someone"} took over hosting. 🙌`);
     }
-    await emit({
+    store.log("plan_host_claimed", { planId, from: oldHostId, to: userId });
+    res.json(await planSummary(store.findPlanById(planId), userId));
+    void emit({
         userId: oldHostId,
         kind: "someoneJoinedYourPlan",
         body: `${newHost?.firstName ?? "Someone"} took over hosting "${plan.title}"`,
         planId: plan.id,
         dedupKey: `claimHost:${plan.id}:${userId}`,
+    }).catch((err) => {
+        console.error("[plans] claim-host notify failed", err instanceof Error ? err.message : err);
     });
-    store.log("plan_host_claimed", { planId, from: oldHostId, to: userId });
-    res.json(await planSummary(store.findPlanById(planId), userId));
 });
 // Host-only plan cancellation. Marks the plan cancelled and notifies every
 // participant (going + interested) so they see it on /notifications.
@@ -1584,17 +1716,17 @@ plansRouter.post("/:id/cancel", requireAuth, async (req, res) => {
         .filter((p) => p.state === "going" || p.state === "interested")
         .map((p) => p.userId)
         .filter((id) => id !== userId)));
-    for (const uid of recipientIds) {
-        await emit({
-            userId: uid,
-            kind: "planCancellation",
-            body: `"${plan.title}" was cancelled by the host`,
-            planId: plan.id,
-            dedupKey: `planCancellation:${plan.id}:${uid}`,
-        });
-    }
     store.log("plan_cancelled", { planId, by: userId, notified: recipientIds.length });
     res.json({ ok: true, cancelledAt });
+    void Promise.all(recipientIds.map((uid) => emit({
+        userId: uid,
+        kind: "planCancellation",
+        body: `"${plan.title}" was cancelled by the host`,
+        planId: plan.id,
+        dedupKey: `planCancellation:${plan.id}:${uid}`,
+    }))).catch((err) => {
+        console.error("[plans] cancel notify failed", err instanceof Error ? err.message : err);
+    });
 });
 /** Host answers "Did this happen?" — yes / no / rescheduled (metric #1). */
 plansRouter.post("/:id/happened-outcome", requireAuth, async (req, res) => {
@@ -1614,9 +1746,39 @@ plansRouter.post("/:id/happened-outcome", requireAuth, async (req, res) => {
         res.status(403).json({ error: "Only the host can answer" });
         return;
     }
-    store.updatePlan(planId, { happenedOutcome: outcome });
+    store.updatePlan(planId, { happenedOutcome: outcome, happenedAt: new Date().toISOString() });
     store.log("plan_happened_outcome", { planId, by: userId, outcome });
     res.json({ ok: true, happenedOutcome: outcome });
+});
+/** Host answers "Still on?" after a week of quiet. No expires the plan and hands it to the people in it. */
+plansRouter.post("/:id/still-on", requireAuth, async (req, res) => {
+    const userId = String(req.userId);
+    const planId = String(req.params.id);
+    const answer = String(req.body?.answer ?? "");
+    if (answer !== "yes" && answer !== "no") {
+        res.status(400).json({ error: "answer must be yes or no" });
+        return;
+    }
+    const plan = store.findPlanById(planId);
+    if (!plan) {
+        res.status(404).json({ error: "Plan not found" });
+        return;
+    }
+    if (!isPlanHost(plan, userId)) {
+        res.status(403).json({ error: "Only the host can answer" });
+        return;
+    }
+    if (answer === "yes") {
+        store.updatePlan(planId, { stillOnAt: new Date().toISOString(), quietPromptAt: null });
+        store.log("plan_still_on", { planId, by: userId, answer });
+        res.json({ ok: true, stillOn: true });
+        return;
+    }
+    const current = store.findPlanById(planId);
+    if (current && !current.expiredAt)
+        await expirePlanAndHandOff(current, { force: true });
+    store.log("plan_still_on", { planId, by: userId, answer });
+    res.json({ ok: true, stillOn: false });
 });
 /** Host keeps or deletes the group chat after the event ends. */
 plansRouter.post("/:id/chat-cleanup", requireAuth, async (req, res) => {

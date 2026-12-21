@@ -5,6 +5,8 @@ import { store } from "../store.js";
 import { findUserById, findUsersByIds } from "../userRepo.js";
 import { INTEREST_LABELS, COMMUNITY_CATEGORY_LABELS } from "../types/shared.js";
 import { planSummary, planVisibleToViewer, userToPublic } from "./plans.js";
+import { isDemoAccount } from "../lib/feedScope.js";
+import { planDetailAccess } from "../lib/planVisibility.js";
 import { communityCategoriesOf } from "../types/shared.js";
 export const searchRouter = Router();
 const PLAN_LIMIT = 25;
@@ -53,8 +55,9 @@ function toCommunityCard(community, viewerId, users) {
         memberPreview: ordered.slice(0, 3).map((m) => publicFor(m.userId, users)),
     };
 }
-// GET /api/search?q=<query> — global search: plans by title/venue/interest,
-// and people by name. Respects `discoverableBySearch` and blocking both ways.
+// GET /api/search?q=<query>&scope=events — event names only.
+// Without scope: plans by title/venue/interest, and people by name.
+// Respects `discoverableBySearch` and blocking both ways.
 searchRouter.get("/", requireAuth, async (req, res) => {
     const userId = String(req.userId);
     const me = await findUserById(userId);
@@ -67,22 +70,32 @@ searchRouter.get("/", requireAuth, async (req, res) => {
         return;
     }
     const q = String(req.query.q ?? "").trim().toLowerCase();
-    if (!q) {
+    const eventsOnly = String(req.query.scope ?? "") === "events";
+    if (!q || (eventsOnly && q.length < 2)) {
         res.json({ plans: [], people: [], communities: [] });
         return;
     }
     // ---- Plans: title, venue name, or interest tag label ----
-    const matchingTags = Object.entries(INTEREST_LABELS)
-        .filter(([, label]) => label.toLowerCase().includes(q))
-        .map(([tag]) => tag);
+    // Event search is title only. Venue and tag matches stay on the full search.
+    const matchingTags = eventsOnly
+        ? []
+        : Object.entries(INTEREST_LABELS)
+            .filter(([, label]) => label.toLowerCase().includes(q))
+            .map(([tag]) => tag);
     const planCandidates = store.listPlans().filter((p) => {
         if (p.cancelledAt)
             return false;
         if (!planVisibleToViewer(p, me))
             return false;
         const titleMatch = p.title.toLowerCase().includes(q);
-        const venueMatch = (p.location?.name ?? "").toLowerCase().includes(q);
-        const tagMatch = matchingTags.length > 0 && p.tags.some((t) => matchingTags.includes(t));
+        if (eventsOnly)
+            return titleMatch;
+        // Don't let a search hit reveal a field the viewer can't see. On a plan
+        // whose details are hidden until you join, only the title is searchable.
+        const myState = store.listParticipationsForPlan(p.id).find((x) => x.userId === userId)?.state ?? null;
+        const detailsVisible = planDetailAccess(p, userId, myState) !== "hidden";
+        const venueMatch = detailsVisible && (p.location?.name ?? "").toLowerCase().includes(q);
+        const tagMatch = detailsVisible && matchingTags.length > 0 && p.tags.some((t) => matchingTags.includes(t));
         return titleMatch || venueMatch || tagMatch;
     });
     // Upcoming first, then by date.
@@ -95,6 +108,10 @@ searchRouter.get("/", requireAuth, async (req, res) => {
         return a.date.localeCompare(b.date);
     });
     const plans = await Promise.all(planCandidates.slice(0, PLAN_LIMIT).map((p) => planSummary(p, userId)));
+    if (eventsOnly) {
+        res.json({ plans, people: [], communities: [] });
+        return;
+    }
     // ---- People: first/last name, respecting discoverableBySearch + blocking ----
     const myHoodName = (u) => {
         const hoodId = u.neighborhoodId ?? u.neighborhoodIds?.[0] ?? null;
@@ -105,6 +122,8 @@ searchRouter.get("/", requireAuth, async (req, res) => {
     const myPlanIds = planIdsForUser(userId);
     const peopleCandidates = store.listUsers().filter((u) => {
         if (u.id === userId)
+            return false;
+        if (!isDemoAccount(me) && isDemoAccount(u))
             return false;
         if (!u.onboardingComplete)
             return false;

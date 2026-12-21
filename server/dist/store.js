@@ -93,6 +93,29 @@ function generateInviteCode() {
 export function normalizeInviteCode(raw) {
     return raw.toUpperCase().replace(/[\s-]/g, "");
 }
+/** Public /c/<slug> token. Stored on the community so renames don't break a printed QR. */
+export function slugifyCommunityName(name) {
+    const base = name
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 48);
+    return base || "community";
+}
+function uniqueCommunitySlug(name) {
+    const base = slugifyCommunityName(name);
+    const taken = new Set(snapshot.communities.map((c) => (c.slug ?? "").trim().toLowerCase()).filter(Boolean));
+    if (!taken.has(base))
+        return base;
+    for (let n = 2; n < 100; n++) {
+        const next = `${base}-${n}`;
+        if (!taken.has(next))
+            return next;
+    }
+    return `${base}-${Date.now().toString(36)}`;
+}
 function load() {
     if (!existsSync(DATA_PATH))
         return emptySnapshot();
@@ -203,6 +226,54 @@ export const store = {
     resetLocalOnly(next) {
         snapshot = next;
         rebuildIndexes();
+    },
+    /** Attach photo bytes after slim hydrate. Memory only — Mongo already has them. */
+    attachHydratedUserImages(rows) {
+        for (const row of rows) {
+            const user = userIndex.get(row.id);
+            if (!user)
+                continue;
+            if (typeof row.avatarPhotoDataUrl === "string")
+                user.avatarPhotoDataUrl = row.avatarPhotoDataUrl;
+            if (Array.isArray(row.profilePhotos))
+                user.profilePhotos = row.profilePhotos;
+        }
+    },
+    attachHydratedPlanImages(rows) {
+        for (const row of rows) {
+            const plan = snapshot.plans.find((p) => p.id === row.id);
+            if (!plan)
+                continue;
+            if (typeof row.flyerDataUrl === "string")
+                plan.flyerDataUrl = row.flyerDataUrl;
+            if (typeof row.flyerAttachmentDataUrl === "string") {
+                plan.flyerAttachmentDataUrl = row.flyerAttachmentDataUrl;
+            }
+        }
+    },
+    attachHydratedCommunityPostImages(rows) {
+        for (const row of rows) {
+            const post = snapshot.communityPosts.find((p) => p.id === row.id);
+            if (!post)
+                continue;
+            if (typeof row.image === "string")
+                post.image = row.image;
+        }
+    },
+    attachHydratedMessageImages(rows) {
+        for (const row of rows) {
+            const message = messageIndex.get(row.id);
+            if (!message)
+                continue;
+            if (typeof row.imageUrl === "string")
+                message.imageUrl = row.imageUrl;
+        }
+    },
+    listCommunityPostsForHydrate() {
+        return [...snapshot.communityPosts];
+    },
+    listMessagesForHydrate() {
+        return [...snapshot.messages];
     },
     /**
      * Idempotent neighborhood bootstrap. Called from the seed when the static
@@ -1544,6 +1615,34 @@ export const store = {
             .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
             .slice(0, Math.max(0, limit));
     },
+    findUnreadJoinAlert(userId, planId, interested) {
+        return snapshot.notifications.find((n) => {
+            if (n.userId !== userId || n.planId !== planId || n.kind !== "someoneJoinedYourPlan")
+                return false;
+            if (n.readAt !== null)
+                return false;
+            return /interested/i.test(n.body) === interested;
+        });
+    },
+    updateNotification(row) {
+        const index = snapshot.notifications.findIndex((n) => n.id === row.id);
+        if (index < 0)
+            return;
+        snapshot.notifications[index] = row;
+        persist();
+        mongoMirror.upsertNotification(row);
+    },
+    markNotificationOpened(userId, notificationId) {
+        const row = snapshot.notifications.find((n) => n.id === notificationId && n.userId === userId);
+        if (!row)
+            return null;
+        if (!row.openedAt) {
+            row.openedAt = new Date().toISOString();
+            persist();
+            mongoMirror.upsertNotification(row);
+        }
+        return row;
+    },
     /** Insert a notification only if no record with the same dedupKey exists. */
     insertNotificationIfNew(input) {
         const existing = snapshot.notifications.find((n) => n.dedupKey === input.dedupKey);
@@ -1554,6 +1653,7 @@ export const store = {
             ...input,
             createdAt: new Date().toISOString(),
             readAt: null,
+            openedAt: null,
         };
         snapshot.notifications.push(row);
         persist();
@@ -1734,6 +1834,8 @@ export const store = {
             visibility: input.visibility ?? "everyone",
             screeningQuestion: input.screeningQuestion ?? null,
             city: input.city?.trim() ? input.city.trim().slice(0, 80) : null,
+            slug: uniqueCommunitySlug(input.name),
+            accessCode: null,
             socialLinks: input.socialLinks ?? null,
             rejectionNote: null,
             submittedAt: now,

@@ -9,9 +9,15 @@
 // After a fresh in-app row lands, we also fan out an APNs push (best-effort,
 // never blocks/fails the in-app write) so the notification reaches the lock
 // screen, not just the in-app feed.
+//
+// Lock-screen pushes also follow two limits:
+//   • Quiet hours, 10pm to 8am America/New_York. The in-app row still lands.
+//   • Two plan and activity pushes per person per day. Chat and network
+//     requests stay outside that count so a conversation can still ping.
 import { sendPushToUser } from "./apns.js";
 import { store } from "../store.js";
-import { findUserById } from "../userRepo.js";
+import { findUserById, updateUser } from "../userRepo.js";
+import { calendarDayInPlanZone, weekdayHourInPlanZone } from "./planTime.js";
 import { DEFAULT_NOTIFICATION_PREFS } from "../types/shared.js";
 const PREF_KEY = {
     someoneJoinedYourPlan: "someoneJoinedYourPlan",
@@ -22,50 +28,74 @@ const PREF_KEY = {
     planCancellation: "planCancellation",
     weeklyFridayDigest: "weeklyFridayDigest",
     lookingForRecovery: "lookingForRecovery",
-    // Time-change events ride on the existing "plan changes" toggle — both are
-    // host actions that move the plan out from under participants.
     planTimeProposed: "planCancellation",
     planTimeChanged: "planCancellation",
-    // Invites ride on the "someone joined" toggle — both are person-to-plan pings.
-    planInvite: "someoneJoinedYourPlan",
-    // Hosting handoff — same urgency as plan changes / cancellation.
+    planInvite: "planInvite",
     planUpForGrabs: "planCancellation",
-    // Network social pings ride on the post-plan network nudge toggle.
-    networkRequest: "postPlanNetworkNudge",
-    networkAccepted: "postPlanNetworkNudge",
-    // Community pings ride on the "someone joined your plan" toggle — all four are
-    // person-to-group activity. (A dedicated community toggle is a V2 refinement.)
-    communityJoinRequest: "someoneJoinedYourPlan",
-    communityPostPending: "someoneJoinedYourPlan",
-    communityRequestApproved: "someoneJoinedYourPlan",
-    communityRequestDeclined: "someoneJoinedYourPlan",
-    communityPlanPosted: "someoneJoinedYourPlan",
-    communityBulletinPosted: "someoneJoinedYourPlan",
-    planDayOf: "planTomorrow",
-    interestedNudge: "planTomorrow",
-    planFullInterested: "planTomorrow",
-    didThisHappen: "postPlanNetworkNudge",
+    networkRequest: "networkRequests",
+    networkAccepted: "networkRequests",
+    communityJoinRequest: "communityActivity",
+    communityPostPending: "communityActivity",
+    communityRequestApproved: "communityActivity",
+    communityRequestDeclined: "communityActivity",
+    communityPlanPosted: "communityActivity",
+    communityBulletinPosted: "communityActivity",
+    planDayOf: "planDayOf",
+    interestedNudge: "interestedNudge",
+    planFullInterested: "interestedNudge",
+    didThisHappen: "didThisHappen",
     planSpotReopen: "someoneJoinedYourPlan",
-    // F.9 — one-time welcome ping on signup; rides the same toggle as other
-    // person/system-to-user pings since there's no dedicated onboarding pref.
     welcome: "someoneJoinedYourPlan",
-    // Ops alert for COMMONS admins. Not gated by a member preference.
-    communityReview: "someoneJoinedYourPlan",
+    communityReview: "communityActivity",
     helpReply: "someoneJoinedYourPlan",
+    appUpdate: "planTomorrow",
+    planStillOn: "planStillOn",
+    planHandoff: "planStillOn",
+    interestMatch: "weeklyFridayDigest",
 };
+const QUIET_EXEMPT = new Set(["appUpdate", "communityReview"]);
+const DAILY_CAP_EXEMPT = new Set([
+    "newGroupChatMessage",
+    "networkRequest",
+    "networkAccepted",
+    "appUpdate",
+    "communityReview",
+]);
+const DAILY_PUSH_LIMIT = 2;
+export function resolveNotificationPrefs(raw) {
+    const prefs = {
+        ...DEFAULT_NOTIFICATION_PREFS,
+        ...(raw ?? {}),
+    };
+    // Older accounts only stored the grouped toggles. Keep those offs in force
+    // until the person turns the new switch back on.
+    if (raw?.planDayOf === undefined && raw?.planTomorrow === false)
+        prefs.planDayOf = false;
+    if (raw?.interestedNudge === undefined && raw?.planTomorrow === false)
+        prefs.interestedNudge = false;
+    if (raw?.planInvite === undefined && raw?.someoneJoinedYourPlan === false)
+        prefs.planInvite = false;
+    if (raw?.didThisHappen === undefined && raw?.postPlanNetworkNudge === false)
+        prefs.didThisHappen = false;
+    if (raw?.planStillOn === undefined && raw?.lookingForRecovery === false)
+        prefs.planStillOn = false;
+    if (raw?.communityActivity === undefined && raw?.someoneJoinedYourPlan === false)
+        prefs.communityActivity = false;
+    return prefs;
+}
+function inQuietHours(now = new Date()) {
+    const hour = weekdayHourInPlanZone(now.toISOString())?.hour;
+    if (hour === undefined)
+        return false;
+    return hour >= 22 || hour < 8;
+}
 export async function emit(input) {
     const user = await findUserById(input.userId);
     if (!user)
         return null;
-    const prefs = {
-        ...DEFAULT_NOTIFICATION_PREFS,
-        ...(user.notificationPrefs ?? {}),
-    };
-    // A connect request is not the "after a plan, add them" nudge. Gating it on
-    // that toggle stored the request and never told the other person.
-    const alwaysDeliver = input.kind === "communityReview" ||
-        input.kind === "networkRequest" ||
-        input.kind === "networkAccepted";
+    const prefs = resolveNotificationPrefs(user.notificationPrefs);
+    // Version notices and admin review alerts are not member preference rows.
+    const alwaysDeliver = input.kind === "communityReview" || input.kind === "appUpdate";
     if (!alwaysDeliver && prefs[PREF_KEY[input.kind]] === false)
         return null;
     // Muted chats stay quiet — the conversation itself still works, it just
@@ -79,24 +109,45 @@ export async function emit(input) {
         body: input.body,
         dedupKey: input.dedupKey,
         planId: input.planId,
+        planIds: input.planIds,
         conversationId: input.conversationId,
         profileUserId: input.profileUserId,
         communityId: input.communityId,
+        ...(input.groupNames?.length ? { groupNames: input.groupNames } : {}),
     });
-    if (row && prefs.pushEnabled !== false) {
-        const data = { kind: input.kind };
-        if (input.planId)
-            data.planId = input.planId;
-        if (input.conversationId)
-            data.conversationId = input.conversationId;
-        if (input.communityId)
-            data.communityId = input.communityId;
-        if (input.profileUserId)
-            data.profileUserId = input.profileUserId;
-        // Fire-and-forget — a push failure should never fail the in-app write.
-        void sendPushToUser(input.userId, { title: "Commons", body: input.body, data }).catch((err) => {
-            console.error("[notify] push send failed", err instanceof Error ? err.message : err);
-        });
+    if (row && !input.skipPush && prefs.pushEnabled !== false) {
+        const quiet = !QUIET_EXEMPT.has(input.kind) && inQuietHours();
+        let capped = false;
+        if (!quiet && !DAILY_CAP_EXEMPT.has(input.kind)) {
+            const day = calendarDayInPlanZone();
+            const count = user.pushDay === day ? user.pushCount ?? 0 : 0;
+            if (count >= DAILY_PUSH_LIMIT) {
+                capped = true;
+            }
+            else {
+                await updateUser(user.id, { pushDay: day, pushCount: count + 1 });
+            }
+        }
+        if (!quiet && !capped) {
+            const data = { kind: input.kind };
+            if (input.planId)
+                data.planId = input.planId;
+            if (input.conversationId)
+                data.conversationId = input.conversationId;
+            if (input.communityId)
+                data.communityId = input.communityId;
+            if (input.profileUserId)
+                data.profileUserId = input.profileUserId;
+            // Fire-and-forget — a push failure should never fail the in-app write.
+            void sendPushToUser(input.userId, {
+                title: "Commons",
+                body: input.body,
+                data,
+                category: input.kind === "didThisHappen" ? "DID_HAPPEN" : undefined,
+            }).catch((err) => {
+                console.error("[notify] push send failed", err instanceof Error ? err.message : err);
+            });
+        }
     }
     return row;
 }

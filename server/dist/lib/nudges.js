@@ -1,106 +1,33 @@
-import { sendTransactionalSms } from "./sms.js";
-import { planEndTimestamp, planHasEnded, planStartTimestamp } from "./planTime.js";
+import { calendarDayFromIso, calendarDayInPlanZone, datedPlanIsPast, planHasEnded, planStartTimestamp, thisWeekEndDay, weekdayHourInPlanZone, } from "./planTime.js";
+import { demoPlanHiddenFrom } from "./feedScope.js";
 import { store } from "../store.js";
-import { findUserById, findUsersByIds } from "../userRepo.js";
 import { emit } from "./notify.js";
-import { DEFAULT_NOTIFICATION_PREFS } from "../types/shared.js";
-import { publicWebOrigin } from "./publicOrigin.js";
 import { evictInterestedFromClosedPlans } from "./planFull.js";
-function smsAllowed(user, key) {
-    const prefs = { ...DEFAULT_NOTIFICATION_PREFS, ...(user?.notificationPrefs ?? {}) };
-    return prefs[key] !== false;
-}
 const REMINDER_SENT = new Set();
-const REVIEW_SENT = new Set();
 let lastWeekendNudgeDay = null;
-function appOrigin() {
-    return publicWebOrigin();
-}
-/** Notify users who previously joined plans at the same venue label (normalized name). */
-export async function onPlanCreatedVenueNudge(plan) {
-    const venueKey = plan.location.name.trim().toLowerCase();
-    if (!venueKey || venueKey === "flexible location")
-        return;
-    const previousVisitors = new Map();
-    for (const p of store.listPlans()) {
-        if (p.id === plan.id)
-            continue;
-        if (p.location.name.trim().toLowerCase() !== venueKey)
-            continue;
-        const parts = store.listParticipationsForPlan(p.id);
-        for (const row of parts) {
-            if (row.state !== "going")
-                continue;
-            if (row.userId === plan.creatorId)
-                continue;
-            const u = await findUserById(row.userId);
-            if (u && !previousVisitors.has(u.id) && smsAllowed(u, "postPlanNetworkNudge")) {
-                previousVisitors.set(u.id, { phone: u.phoneNumber, firstName: u.firstName || "there" });
-            }
-        }
-    }
-    const link = `${appOrigin()}/plans/${plan.id}`;
-    for (const [, { phone, firstName }] of previousVisitors) {
-        const body = `Hey ${firstName} — new plan at ${plan.location.name}: "${plan.title}". ${link}`;
-        try {
-            await sendTransactionalSms(phone, body);
-        }
-        catch (e) {
-            console.error("[nudge] venue sms", e);
-        }
-        store.log("nudge_venue_sent", { planId: plan.id, to: phone });
-    }
-}
-/** “Interested” users get a text when a flexible / looking-for plan is locked in. */
-export async function notifyInterestedPlanLocked(plan, hostFirstName) {
-    const interested = store
-        .listParticipationsForPlan(plan.id)
-        .filter((p) => p.state === "interested");
-    if (interested.length === 0)
-        return;
-    const users = await findUsersByIds(interested.map((p) => p.userId));
-    const link = `${appOrigin()}/plans/${plan.id}`;
-    for (const row of interested) {
-        const u = users.get(row.userId);
-        if (!u || !smsAllowed(u, "lookingForRecovery"))
-            continue;
-        const body = `${hostFirstName} locked in "${plan.title}" — ${plan.location.name}. Details in Commons. ${link}`;
-        try {
-            await sendTransactionalSms(u.phoneNumber, body);
-        }
-        catch (e) {
-            console.error("[nudge] lock sms", e);
-        }
-        store.log("nudge_lock_in_sms", { planId: plan.id, toUserId: u.id });
-    }
-}
-/** Thursday / Friday: highlight a few upcoming plans in the user’s hoods (best-effort). */
-export async function runWeekendNudgeIfWeekendEve() {
-    const dow = new Date().getDay();
-    if (dow !== 4 && dow !== 5)
-        return;
-    const dayKey = new Date().toISOString().slice(0, 10);
-    if (lastWeekendNudgeDay === dayKey)
-        return;
-    const seen = new Set();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const horizon = new Date(today.getTime() + 4 * 24 * 60 * 60 * 1000);
-    const upcoming = store
+let lastMondayRoundupDay = null;
+function upcomingNearbyPlans(horizonDays) {
+    const today = calendarDayInPlanZone();
+    const horizonDay = addCalendarDays(today, horizonDays);
+    return store
         .listPlans()
         .filter((p) => {
-        const ds = new Date(p.date);
-        ds.setHours(0, 0, 0, 0);
-        return ds.getTime() >= today.getTime() && ds.getTime() <= horizon.getTime() && !planHasEnded(p);
+        const day = p.date.slice(0, 10);
+        return (day >= today &&
+            day <= horizonDay &&
+            !planHasEnded(p) &&
+            !demoPlanHiddenFrom(p, null));
     })
         .slice(0, 4);
-    if (upcoming.length === 0) {
-        lastWeekendNudgeDay = dayKey;
-        return;
-    }
+}
+async function sendNearbyDigest(opts) {
+    const upcoming = upcomingNearbyPlans(opts.horizonDays);
+    if (upcoming.length === 0)
+        return true;
     const lines = upcoming.map((p) => `• ${p.title}`).join("\n");
+    const seen = new Set();
     for (const u of store.listUsers()) {
-        if (!u.phoneNumber || seen.has(u.id))
+        if (seen.has(u.id))
             continue;
         const hoods = u.neighborhoodIds?.length ? u.neighborhoodIds : u.neighborhoodId ? [u.neighborhoodId] : [];
         if (hoods.length === 0)
@@ -110,28 +37,54 @@ export async function runWeekendNudgeIfWeekendEve() {
         if (!near)
             continue;
         seen.add(u.id);
-        const body = `This weekend on Commons:\n${lines}\n${appOrigin()}/`;
-        if (smsAllowed(u, "weeklyFridayDigest")) {
-            try {
-                await sendTransactionalSms(u.phoneNumber, body);
-            }
-            catch (e) {
-                console.error("[nudge] weekend sms", e);
-            }
-        }
-        store.log("nudge_weekend_sent", { userId: u.id });
+        store.log(opts.logEvent, { userId: u.id });
         await emit({
             userId: u.id,
             kind: "weeklyFridayDigest",
-            body: `Here's what's happening in Philly this week:\n${lines}`,
-            dedupKey: `weeklyFridayDigest:${dayKey}:${u.id}`,
+            body: `${opts.headline}\n${lines}`,
+            planIds: upcoming.map((p) => p.id),
+            dedupKey: `${opts.dedupPrefix}:${opts.dayKey}:${u.id}`,
         });
         if (seen.size >= 80)
             break;
     }
+    return true;
+}
+/** Thursday / Friday: highlight a few upcoming plans in the user’s hoods (best-effort). */
+export async function runWeekendNudgeIfWeekendEve() {
+    const when = weekdayHourInPlanZone(new Date().toISOString());
+    if (!when || (when.weekday !== 4 && when.weekday !== 5))
+        return;
+    const dayKey = calendarDayInPlanZone();
+    if (lastWeekendNudgeDay === dayKey)
+        return;
+    await sendNearbyDigest({
+        dayKey,
+        headline: "This week in Philly",
+        logEvent: "nudge_weekend_sent",
+        dedupPrefix: "weeklyFridayDigest",
+        horizonDays: 4,
+    });
     lastWeekendNudgeDay = dayKey;
 }
-/** ~2 hours before start — one SMS per user per plan. */
+/** Monday: a roundup of plans coming up this week. */
+export async function runMondayRoundupIfMonday() {
+    const when = weekdayHourInPlanZone(new Date().toISOString());
+    if (!when || when.weekday !== 1)
+        return;
+    const dayKey = calendarDayInPlanZone();
+    if (lastMondayRoundupDay === dayKey)
+        return;
+    await sendNearbyDigest({
+        dayKey,
+        headline: "Monday roundup",
+        logEvent: "nudge_monday_roundup_sent",
+        dedupPrefix: "mondayRoundup",
+        horizonDays: 7,
+    });
+    lastMondayRoundupDay = dayKey;
+}
+/** ~2 hours before start — one in-app reminder per user per plan. */
 export async function runPlanReminders() {
     const now = Date.now();
     const windowStart = now + 115 * 60 * 1000;
@@ -149,28 +102,11 @@ export async function runPlanReminders() {
             .filter((p) => p.state === "going")
             .map((p) => p.userId);
         const userIds = Array.from(new Set([...going, plan.creatorId]));
-        const users = await findUsersByIds(userIds);
         for (const uid of userIds) {
             const key = `${plan.id}:${uid}`;
             if (REMINDER_SENT.has(key))
                 continue;
-            const u = users.get(uid);
-            if (!u)
-                continue;
-            const body = `Reminder: "${plan.title}" is coming up soon at ${plan.location.name}. ${appOrigin()}/plans/${plan.id}`;
-            if (smsAllowed(u, "planInTwoHours")) {
-                try {
-                    await sendTransactionalSms(u.phoneNumber, body);
-                    REMINDER_SENT.add(key);
-                    store.log("nudge_reminder_sent", { planId: plan.id, userId: uid });
-                }
-                catch (e) {
-                    console.error("[nudge] reminder sms", e);
-                }
-            }
-            else {
-                REMINDER_SENT.add(key);
-            }
+            REMINDER_SENT.add(key);
             await emit({
                 userId: uid,
                 kind: "planInTwoHours",
@@ -216,42 +152,6 @@ export async function runPlanTomorrowReminders() {
         }
     }
 }
-/** After a plan ends — lightweight “how was it?” ping (SMS if configured). */
-export async function runPostPlanReviewPrompts() {
-    const now = Date.now();
-    for (const plan of store.listPlans()) {
-        if (!planHasEnded(plan))
-            continue;
-        const endAt = planEndTimestamp(plan);
-        if (now < endAt || now - endAt > 2 * 60 * 60 * 1000)
-            continue;
-        const going = store
-            .listParticipationsForPlan(plan.id)
-            .filter((p) => p.state === "going")
-            .map((p) => p.userId);
-        for (const uid of going) {
-            const key = `review:${plan.id}:${uid}`;
-            if (REVIEW_SENT.has(key))
-                continue;
-            const u = await findUserById(uid);
-            if (!u)
-                continue;
-            const body = `How was "${plan.title}"? Open Commons to leave quick feedback. ${appOrigin()}/plans/${plan.id}`;
-            if (!smsAllowed(u, "planTomorrow")) {
-                REVIEW_SENT.add(key);
-                continue;
-            }
-            try {
-                await sendTransactionalSms(u.phoneNumber, body);
-                REVIEW_SENT.add(key);
-                store.log("nudge_post_review", { planId: plan.id, userId: uid });
-            }
-            catch (e) {
-                console.error("[nudge] review sms", e);
-            }
-        }
-    }
-}
 /**
  * Day-of reminder — about 3 hours before the real start. Everyone Going + host.
  * An 8am ping used to fire for evening plans and read like the plan was soon.
@@ -293,42 +193,41 @@ export async function runDayOfReminders() {
                 planId: plan.id,
                 dedupKey: `planDayOf:${plan.id}:${uid}`,
             });
-            if (created) {
+            if (created)
                 DAY_OF_SENT.add(key);
-                const u = await findUserById(uid);
-                if (u?.phoneNumber) {
-                    try {
-                        await sendTransactionalSms(u.phoneNumber, `${body} ${appOrigin()}/plans/${plan.id}`);
-                    }
-                    catch (e) {
-                        console.error("[nudge] day-of sms", e);
-                    }
-                }
-            }
         }
     }
 }
 /**
- * Interested nudge (6.2) — ~24h before, Interested people get a convert/remove prompt.
+ * Day before, for people who tapped Interested. Fires once the plan is about
+ * 24 hours out, and still catches it if the server was down for that exact
+ * hour. One ping per person per plan. The morning-of note is separate.
  */
 const INTERESTED_NUDGE_SENT = new Set();
 export async function runInterestedNudges() {
     const now = Date.now();
-    const windowStart = now + 23.5 * 60 * 60 * 1000;
-    const windowEnd = now + 24.5 * 60 * 60 * 1000;
     for (const plan of store.listPlans()) {
         if (plan.cancelledAt)
+            continue;
+        if (plan.isFlexibleDate || plan.isThisWeek)
             continue;
         if (plan.isFlexibleTime && !plan.time)
             continue;
         if (planHasEnded(plan))
             continue;
+        if (planIsFull(plan))
+            continue;
         const start = planStartTimestamp(plan);
-        if (start < windowStart || start > windowEnd)
+        const hoursUntil = (start - now) / (60 * 60 * 1000);
+        if (!Number.isFinite(hoursUntil) || hoursUntil < 18 || hoursUntil > 24)
             continue;
         const interested = store
             .listParticipationsForPlan(plan.id)
             .filter((p) => p.state === "interested" && p.userId !== plan.creatorId);
+        const venue = plan.location?.name?.trim();
+        const body = venue
+            ? `Want to join? "${plan.title}" is tomorrow at ${venue}.`
+            : `Want to join? "${plan.title}" is tomorrow.`;
         for (const row of interested) {
             const key = `${plan.id}:${row.userId}`;
             if (INTERESTED_NUDGE_SENT.has(key))
@@ -336,12 +235,67 @@ export async function runInterestedNudges() {
             const created = await emit({
                 userId: row.userId,
                 kind: "interestedNudge",
-                body: `Still thinking about it? ${plan.title} is tomorrow.`,
+                body,
                 planId: plan.id,
                 dedupKey: `interestedNudge:${plan.id}:${row.userId}`,
             });
             if (created)
                 INTERESTED_NUDGE_SENT.add(key);
+        }
+    }
+}
+function hourInPlanZone(now = new Date()) {
+    const hour = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        hourCycle: "h23",
+        hour: "2-digit",
+    }).format(now);
+    const n = Number(hour);
+    return n === 24 ? 0 : n;
+}
+/**
+ * Day-of, for people who tapped Interested but haven't joined. Asks them
+ * whether they want to go. Morning of the plan, or earlier when it starts
+ * before the morning window. One ping per person per plan.
+ */
+export async function runInterestedDayOfNudges() {
+    const now = Date.now();
+    const today = calendarDayInPlanZone();
+    const hour = hourInPlanZone();
+    for (const plan of store.listPlans()) {
+        if (plan.cancelledAt)
+            continue;
+        if (plan.isFlexibleDate || plan.isThisWeek)
+            continue;
+        if (plan.date.slice(0, 10) !== today)
+            continue;
+        if (planHasEnded(plan))
+            continue;
+        const start = planStartTimestamp(plan);
+        const hoursUntil = (start - now) / (60 * 60 * 1000);
+        if (!Number.isFinite(hoursUntil) || hoursUntil <= 0)
+            continue;
+        const morningOpen = hour >= 9;
+        const startingSoon = hoursUntil <= 3;
+        if (!morningOpen && !startingSoon)
+            continue;
+        if (planIsFull(plan))
+            continue;
+        const interested = store
+            .listParticipationsForPlan(plan.id)
+            .filter((p) => p.state === "interested" && p.userId !== plan.creatorId);
+        const venue = plan.location?.name?.trim();
+        const body = venue
+            ? `Want to join? "${plan.title}" is today at ${venue}.`
+            : `Want to join? "${plan.title}" is today.`;
+        for (const row of interested) {
+            await emit({
+                userId: row.userId,
+                kind: "interestedNudge",
+                body,
+                planId: plan.id,
+                dedupKey: `interestedDayOf:${plan.id}:${row.userId}`,
+            });
         }
     }
 }
@@ -395,37 +349,157 @@ export async function runFullInterestedNotices() {
         }
     }
 }
+function addCalendarDays(iso, days) {
+    const [y, m, d] = iso.split("-").map(Number);
+    const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1));
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+}
+function daysAfter(fromDay, toDay) {
+    const start = Date.parse(`${fromDay}T00:00:00Z`);
+    const end = Date.parse(`${toDay}T00:00:00Z`);
+    if (!Number.isFinite(start) || !Number.isFinite(end))
+        return 0;
+    return Math.round((end - start) / (24 * 60 * 60 * 1000));
+}
 /**
- * "Did this happen?" — after the plan has ended, not a couple hours after it
- * starts. Tied to the start, this was arriving while the plan was still ahead.
+ * Day the "did it happen" question is about.
+ * Anytime plans have no event day — a join or a co-host is not one.
+ * This-week plans wait until that Saturday, not the day they were posted.
  */
-const DID_HAPPEN_SENT = new Set();
+function didHappenAnchorDay(plan) {
+    if (plan.isFlexibleDate && !plan.lockedAt)
+        return null;
+    if (plan.isThisWeek && !plan.lockedAt) {
+        const end = thisWeekEndDay(plan);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(end) || end.startsWith("2099"))
+            return null;
+        return end;
+    }
+    if (!planHasEnded(plan))
+        return null;
+    const day = plan.date.slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("2099"))
+        return null;
+    const posted = calendarDayFromIso(plan.createdAt);
+    if (posted && day < posted)
+        return null;
+    return day;
+}
+/**
+ * "Did this happen?" the morning after a real event day.
+ * Anytime and this-week plans are not asked while that window is still open.
+ * Asks once, and catches plans whose morning was in the last 120 days.
+ */
 export async function runDidThisHappenPrompts() {
-    const now = Date.now();
+    const now = new Date();
+    const today = calendarDayInPlanZone(now);
+    const hour = weekdayHourInPlanZone(now.toISOString())?.hour ?? 0;
     for (const plan of store.listPlans()) {
-        if (plan.cancelledAt)
+        if (plan.cancelledAt || plan.expiredAt || plan.happenedOutcome)
             continue;
-        if (plan.happenedOutcome)
+        const anchor = didHappenAnchorDay(plan);
+        if (!anchor)
             continue;
-        if (plan.isFlexibleTime && !plan.time)
+        const promptDay = addCalendarDays(anchor, 1);
+        if (today < promptDay)
             continue;
-        if (!planHasEnded(plan))
+        if (today === promptDay && hour < 8)
             continue;
-        const elapsed = now - planEndTimestamp(plan);
-        if (elapsed < 0 || elapsed > 2 * 60 * 60 * 1000)
+        if (daysAfter(promptDay, today) > 120)
             continue;
-        const key = plan.id;
-        if (DID_HAPPEN_SENT.has(key))
-            continue;
-        const created = await emit({
+        await emit({
             userId: plan.creatorId,
             kind: "didThisHappen",
             body: `Did "${plan.title}" happen?`,
             planId: plan.id,
             dedupKey: `didThisHappen:${plan.id}`,
         });
-        if (created)
-            DID_HAPPEN_SENT.add(key);
+    }
+}
+function lastActivityMs(plan) {
+    const stamps = [plan.createdAt, plan.stillOnAt ?? ""];
+    const conv = store.findGroupConversationByPlan(plan.id);
+    if (conv?.lastMessageAt)
+        stamps.push(conv.lastMessageAt);
+    for (const row of store.listParticipationsForPlan(plan.id)) {
+        if (row.updatedAt)
+            stamps.push(row.updatedAt);
+    }
+    let max = 0;
+    for (const stamp of stamps) {
+        const n = Date.parse(stamp);
+        if (Number.isFinite(n) && n > max)
+            max = n;
+    }
+    return max;
+}
+/** Take a quiet plan off the feed and let everyone who was in it post it themselves. */
+export async function expirePlanAndHandOff(plan, opts) {
+    if (plan.expiredAt)
+        return;
+    if (plan.feedPinnedAt && !opts?.force)
+        return;
+    const expiredAt = new Date().toISOString();
+    store.updatePlan(plan.id, { expiredAt });
+    store.log("plan_expired", { planId: plan.id });
+    const people = new Set([plan.creatorId]);
+    for (const row of store.listParticipationsForPlan(plan.id)) {
+        if (row.state === "going" || row.state === "interested")
+            people.add(row.userId);
+    }
+    await Promise.all([...people].map((userId) => emit({
+        userId,
+        kind: "planHandoff",
+        body: `"${plan.title}" has gone quiet. Post it yourself if you still want to do it.`,
+        planId: plan.id,
+        dedupKey: `planHandoff:${plan.id}:${userId}`,
+    })));
+}
+const QUIET_ASK_MS = 7 * 24 * 60 * 60 * 1000;
+const QUIET_EXPIRE_MS = 21 * 24 * 60 * 60 * 1000;
+/**
+ * "Still on?" after 7 quiet days. At 21 quiet days the plan leaves the feed
+ * and the people in it can post it themselves. A future date is not expired
+ * out from under the host. A plan whose date has already passed only gets
+ * "Did it happen?" — never "Still on?" as well. Pinned plans stay up.
+ */
+export async function runQuietPlanLifecycle() {
+    const now = Date.now();
+    const today = calendarDayInPlanZone(new Date(now));
+    for (const plan of store.listPlans()) {
+        if (plan.cancelledAt || plan.expiredAt || plan.happenedOutcome || plan.feedPinnedAt)
+            continue;
+        if (datedPlanIsPast(plan))
+            continue;
+        const activity = lastActivityMs(plan);
+        if (!activity)
+            continue;
+        const quietFor = now - activity;
+        const day = plan.isThisWeek && !plan.lockedAt ? thisWeekEndDay(plan) : plan.date.slice(0, 10);
+        const futureDated = !plan.isFlexibleDate &&
+            /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+            !day.startsWith("2099") &&
+            day >= today &&
+            !planHasEnded(plan);
+        // A copied chat or an old RSVP must not make a new plan look quiet.
+        const postedAt = Date.parse(plan.createdAt);
+        if (!Number.isFinite(postedAt) || now - postedAt < QUIET_ASK_MS)
+            continue;
+        if (quietFor >= QUIET_EXPIRE_MS && !futureDated) {
+            await expirePlanAndHandOff(plan);
+            continue;
+        }
+        if (futureDated || quietFor < QUIET_ASK_MS)
+            continue;
+        const stamp = plan.stillOnAt ?? "first";
+        await emit({
+            userId: plan.creatorId,
+            kind: "planStillOn",
+            body: `Still on for "${plan.title}"? It's been quiet.`,
+            planId: plan.id,
+            dedupKey: `planStillOn:${plan.id}:${stamp}`,
+        });
     }
 }
 /**
@@ -503,20 +577,29 @@ export async function runLookingForRecoveryNudges() {
         }
     }
 }
-export function startNudgeSchedulers() {
+export function startNudgeSchedulers(opts) {
     const tick = () => {
         void runPlanReminders().catch((e) => console.error(e));
         void runPlanTomorrowReminders().catch((e) => console.error(e));
         void runDayOfReminders().catch((e) => console.error(e));
         void runInterestedNudges().catch((e) => console.error(e));
+        void runInterestedDayOfNudges().catch((e) => console.error(e));
         void evictInterestedFromClosedPlans().catch((e) => console.error(e));
         // The old 48h/24h "still full" notes stay off. Fullness removes people immediately.
         void runDidThisHappenPrompts().catch((e) => console.error(e));
+        void runQuietPlanLifecycle().catch((e) => console.error(e));
         void runWeekendNudgeIfWeekendEve().catch((e) => console.error(e));
-        void runPostPlanReviewPrompts().catch((e) => console.error(e));
+        void runMondayRoundupIfMonday().catch((e) => console.error(e));
         // Looking-for recovery stays off. It retried the same dedup key every tick
         // and Mongo rejected the extra notification row.
     };
     setInterval(tick, 5 * 60 * 1000);
-    void tick();
+    const deferMs = opts?.deferMs ?? 0;
+    if (deferMs > 0) {
+        const timer = setTimeout(() => void tick(), deferMs);
+        timer.unref?.();
+    }
+    else {
+        void tick();
+    }
 }

@@ -5,10 +5,9 @@
 // every shared plan or community link would preview as the generic Commons card.
 // This module gives each plan and live community its own preview:
 //
-//   • GET /plans/:id/og-image.png  — a 1200×630 card rendered from the real
-//     event (cover photo, title, date, place, host) with a LIVE
-//     "N going · M interested" badge. satori (layout → SVG) + resvg (→ PNG),
-//     no headless browser.
+//   • GET /plans/:id/og-image.png  — a 1200×630 crop of the plan cover, or a
+//     cream card (name, date, place, logo) when the plan has no photo.
+//     satori (layout → SVG) + resvg (→ PNG), no headless browser.
 //   • injectPlanMeta(html, …)      — rewrites the SPA's OG/Twitter/<title> tags
 //     with plan-specific values so the crawler reads them. Real users still get
 //     the same HTML and the SPA boots normally on top.
@@ -24,7 +23,31 @@ import { Resvg } from "@resvg/resvg-js";
 import { coverPoolSync } from "../lib/coverCatalog.js";
 import { store } from "../store.js";
 import { communityCategoryLine } from "../types/shared.js";
+import { planToIcs } from "../lib/ics.js";
+import { planDayLabel } from "../lib/planVisibility.js";
+import { splitPlanTitle } from "../lib/planTitle.js";
 export const shareRouter = Router();
+// Apple Calendar (and any iCal app) imports a plan straight from this file.
+// Opening this URL on iOS prompts "Add to Calendar"; on the web it downloads an
+// .ics. Google Calendar instead uses a render URL built on the client.
+shareRouter.get("/plans/:id/calendar.ics", (req, res) => {
+    const plan = store.findPlanById(req.params.id);
+    if (!plan) {
+        res.status(404).send("Not found");
+        return;
+    }
+    try {
+        const ics = planToIcs(plan);
+        res.setHeader("Content-Type", "text/calendar; charset=utf-8");
+        res.setHeader("Content-Disposition", 'attachment; filename="plan.ics"');
+        res.setHeader("Cache-Control", "public, max-age=300");
+        res.send(ics);
+    }
+    catch (err) {
+        console.error("[calendar.ics]", err);
+        res.status(500).send("Failed to build calendar event");
+    }
+});
 const OG_WIDTH = 1200;
 const OG_HEIGHT = 630;
 let fontCache = null;
@@ -101,9 +124,19 @@ async function fetchImageDataUri(src) {
         return null;
     }
 }
-/** Fetch a remote/curated cover and inline it as a data URI. Returns null on failure. */
+/** Host photo only. A plan with no flyer previews as the cream card, not stock art. */
+function hostCoverUrl(plan) {
+    if (plan.hideDetailsUntilJoined)
+        return "";
+    if (plan.flyerDataUrl)
+        return plan.flyerDataUrl;
+    if (plan.flyerLinkPreview?.image)
+        return plan.flyerLinkPreview.image;
+    return "";
+}
+/** Fetch the host cover and inline it as a data URI. Returns null when there isn't one. */
 async function coverDataUri(plan) {
-    return fetchImageDataUri(coverUrlFor(plan));
+    return fetchImageDataUri(hostCoverUrl(plan));
 }
 // ---- Text helpers ----------------------------------------------------------
 function titleCase(raw) {
@@ -129,16 +162,6 @@ function formatTime(time, isFlexible) {
     const ampm = h >= 12 ? "PM" : "AM";
     const hour12 = h % 12 === 0 ? 12 : h % 12;
     return `${hour12}:${mStr.padStart(2, "0")} ${ampm}`;
-}
-function countBadge(going, interested) {
-    if (going === 0 && interested === 0)
-        return "Be the first to join";
-    const parts = [];
-    if (going > 0)
-        parts.push(`${going} going`);
-    if (interested > 0)
-        parts.push(`${interested} interested`);
-    return parts.join("  ·  ");
 }
 // Satori has no emoji glyphs in Inter/Montserrat — missing graphemes render as
 // the literal "NO GLYPH" placeholder (rotated) in the corner badge. Fetch the
@@ -239,67 +262,91 @@ function statPill(label) {
         }),
     ]);
 }
-function goingPill(going, interested) {
-    return statPill(countBadge(going, interested));
+function previewWhen(plan) {
+    const detailsHidden = plan.hideDetailsUntilJoined === true;
+    const day = planDayLabel(plan) || formatDate(plan.date, plan);
+    const timeOpen = detailsHidden || plan.isFlexibleTime || !plan.time?.trim() || plan.time === "Flexible";
+    const time = timeOpen ? "" : formatTime(plan.time, false);
+    const place = detailsHidden
+        ? ""
+        : plan.isFlexibleLocation || !plan.location?.name?.trim()
+            ? "Flexible"
+            : plan.location.name.trim();
+    return { day, time, place };
 }
-function buildTree(plan, cover, counts) {
-    const host = store.findUserById(plan.creatorId);
-    const hostName = host?.firstName ?? "A host";
-    const dateLine = [formatDate(plan.date, plan), formatTime(plan.time, plan.isFlexibleTime)].filter(Boolean).join("  ·  ");
-    const place = plan.isFlexibleLocation ? "Flexible location" : plan.location?.name || "";
-    const layers = [];
-    // Background: cover photo, warm idea gradient, or brand gradient if none loaded.
+/** Title line in a text preview: plan name, then date and time. */
+export function previewTitle(plan) {
+    const name = titleCase(splitPlanTitle(plan.title).title);
+    const { day, time } = previewWhen(plan);
+    return [name, day, time].filter(Boolean).join(" · ");
+}
+function buildTree(plan, cover, _counts) {
+    // A cover fills the card crop. The name, date, and time live in the link title.
     if (cover) {
-        layers.push({
+        return h("div", { width: OG_WIDTH, height: OG_HEIGHT, display: "flex", background: "#111", overflow: "hidden" }, [
+            {
+                type: "img",
+                props: {
+                    src: cover,
+                    width: OG_WIDTH,
+                    height: OG_HEIGHT,
+                    style: { width: OG_WIDTH, height: OG_HEIGHT, objectFit: "cover" },
+                },
+            },
+        ]);
+    }
+    const name = titleCase(splitPlanTitle(plan.title).title);
+    const { day, time, place } = previewWhen(plan);
+    const when = [day, time].filter(Boolean).join(" · ");
+    return h("div", {
+        width: OG_WIDTH,
+        height: OG_HEIGHT,
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        background: "#F4EFE6",
+        padding: "64px 72px",
+    }, [
+        h("div", { display: "flex", flexDirection: "column" }, [
+            text(name, {
+                color: INK,
+                fontFamily: "Montserrat",
+                fontWeight: 800,
+                fontSize: 64,
+                lineHeight: 1.08,
+                letterSpacing: -1.2,
+                maxHeight: 220,
+                overflow: "hidden",
+            }),
+            text(when, {
+                color: INK,
+                fontFamily: "Inter",
+                fontWeight: 600,
+                fontSize: 32,
+                marginTop: 18,
+            }),
+            ...(place
+                ? [
+                    text(place, {
+                        color: "#8a8178",
+                        fontFamily: "Inter",
+                        fontWeight: 400,
+                        fontSize: 28,
+                        marginTop: 8,
+                    }),
+                ]
+                : []),
+        ]),
+        {
             type: "img",
             props: {
-                src: cover,
-                width: OG_WIDTH,
-                height: OG_HEIGHT,
-                style: { position: "absolute", top: 0, left: 0, width: OG_WIDTH, height: OG_HEIGHT, objectFit: "cover" },
+                src: wordmarkSrc(),
+                width: 168,
+                height: 53,
+                style: { width: 168, height: 53, objectFit: "contain" },
             },
-        });
-    }
-    else {
-        const idea = plan.planKind === "looking_for" && !plan.lockedAt;
-        layers.push(h("div", {
-            position: "absolute", top: 0, left: 0, width: OG_WIDTH, height: OG_HEIGHT,
-            background: idea
-                ? "linear-gradient(145deg, #f7ead4 0%, #f3dcc8 46%, #efd0d0 100%)"
-                : "linear-gradient(135deg, #1A1A2E 0%, #C13B3B 100%)",
-        }));
-    }
-    // Legibility scrim.
-    layers.push(h("div", {
-        position: "absolute", top: 0, left: 0, width: OG_WIDTH, height: OG_HEIGHT,
-        background: "linear-gradient(180deg, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.05) 40%, rgba(0,0,0,0.78) 100%)",
-    }));
-    // Top: wordmark with no plate, so the cover shows through.
-    layers.push(h("div", {
-        position: "absolute", top: 40, left: 48, right: 48, display: "flex",
-        alignItems: "center",
-    }, [wordmark()]));
-    // Bottom content block.
-    const bottom = [
-        goingPill(counts.going, counts.interested),
-        text(titleCase(plan.title), {
-            color: "#fff", fontFamily: "Montserrat", fontWeight: 800, fontSize: 64,
-            lineHeight: 1.08, letterSpacing: -1.2, maxHeight: 210, overflow: "hidden",
-            textShadow: "0 3px 18px rgba(0,0,0,0.45)",
-        }),
-        text([dateLine, place].filter(Boolean).join("  ·  "), {
-            color: "rgba(255,255,255,0.9)", fontFamily: "Inter", fontWeight: 600, fontSize: 28,
-            marginTop: 16, textShadow: "0 2px 10px rgba(0,0,0,0.5)",
-        }),
-        text(`Hosted by ${hostName}`, {
-            color: "rgba(255,255,255,0.72)", fontFamily: "Inter", fontWeight: 400, fontSize: 24, marginTop: 8,
-        }),
-    ];
-    layers.push(h("div", {
-        position: "absolute", left: 56, right: 56, bottom: 52,
-        display: "flex", flexDirection: "column",
-    }, bottom));
-    return h("div", { width: OG_WIDTH, height: OG_HEIGHT, display: "flex", position: "relative", background: "#111" }, layers);
+        },
+    ]);
 }
 // In-memory render cache keyed by plan + counts so repeated crawler hits (and
 // the client preview) don't re-render. Small bounded LRU-ish map.
@@ -310,15 +357,18 @@ function cacheKey(plan, going, interested) {
     const fp = [
         plan.title,
         plan.date,
-        plan.time,
-        plan.location?.name,
+        plan.neighborhoodId,
+        plan.hideDetailsUntilJoined ? "hidden" : "",
         plan.flyerDataUrl ? `f${plan.flyerDataUrl.length}` : plan.flyerLinkPreview?.image ?? "",
+        plan.time ?? "",
+        plan.isFlexibleTime ? "flex-time" : "",
+        plan.isFlexibleLocation ? "flex-place" : plan.location?.name ?? "",
         plan.planKind ?? "",
         plan.lockedAt ?? "",
-        plan.hostEmoji ?? "",
         plan.cancelledAt ?? "",
     ].join("|");
-    return `ogv4:${plan.id}:${going}:${interested}:${fp}`;
+    // Logged-out card no longer shows counts; keep the id-based key stable.
+    return `ogv7:${plan.id}:${fp}`;
 }
 async function renderPlanCard(plan) {
     const counts = countsFor(plan.id);
@@ -576,16 +626,12 @@ function esc(s) {
  * ones just before the closing head tag. `origin` is the absolute public base.
  */
 export function injectPlanMeta(html, plan, origin) {
-    const counts = countsFor(plan.id);
-    const title = titleCase(plan.title);
-    const dateLine = [formatDate(plan.date, plan), formatTime(plan.time, plan.isFlexibleTime)].filter(Boolean).join(" · ");
-    const place = plan.isFlexibleLocation ? "Flexible location" : plan.location?.name || "";
-    const badge = countBadge(counts.going, counts.interested);
-    const descParts = [dateLine, place, badge].filter(Boolean);
-    const description = `${descParts.join(" · ")} — join on Commons.`;
+    const title = previewTitle(plan);
+    const { place } = previewWhen(plan);
+    const description = place || "On Commons";
     const pageUrl = `${origin}/plans/${plan.id}`;
-    // Cache-buster: URL changes with the live count so crawlers refresh the card.
-    const imageUrl = `${origin}/plans/${plan.id}/og-image.png?c=${counts.going}&i=${counts.interested}`;
+    // Cache-buster: bump when the previewed fields change so crawlers refresh.
+    const imageUrl = `${origin}/plans/${plan.id}/og-image.png?v=7&d=${encodeURIComponent(plan.date)}`;
     const tags = `
     <title>${esc(title)} · Commons</title>
     <meta name="description" content="${esc(description)}" />

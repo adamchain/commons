@@ -5,7 +5,12 @@ import { findUserById } from "../userRepo.js";
 import { communityCardsForUser } from "./communities.js";
 import { calendarDayInPlanZone, planHasEnded } from "../lib/planTime.js";
 import { planSummary, userToPublic } from "./plans.js";
+import { demoPlanHiddenFrom } from "../lib/feedScope.js";
+import { toImageUrl } from "../lib/imageCache.js";
 export const profileRouter = Router();
+// The profile "Past" row renders only the first 12 thumbnails (Profile.tsx:
+// `past.slice(0, 12)`), so only those carry flyer image data over the wire.
+const PAST_FLYER_LIMIT = 12;
 // GET /api/profile/:userId — public-facing host profile
 profileRouter.get("/:userId", requireAuth, async (req, res) => {
     const targetId = String(req.params.userId);
@@ -62,16 +67,17 @@ profileRouter.get("/:userId", requireAuth, async (req, res) => {
     const upcoming = [...upcomingById.values()].sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
     // "Message in current plan" CTA appears only when viewer + target share a current plan as participants.
     const sharedPlanId = findSharedActivePlan(targetId, viewerId, todayIso);
+    const isSelf = viewerId === targetId;
+    const viewer = await findUserById(viewerId);
+    const showPlan = (plan) => !demoPlanHiddenFrom(plan, viewer, { keepForHost: isSelf && plan.creatorId === targetId });
     // Plans joined as a non-creator (rough "joined" count for the stat strip).
     const joinedCount = store
         .listParticipationsForUser(targetId)
         .filter((p) => p.state === "going")
         .filter((p) => {
         const plan = store.findPlanById(p.planId);
-        return plan && plan.creatorId !== targetId;
+        return Boolean(plan && plan.creatorId !== targetId && showPlan(plan));
     }).length;
-    const isSelf = viewerId === targetId;
-    const viewer = await findUserById(viewerId);
     const viewerNetwork = new Set(viewer?.networkIds ?? []);
     const targetNetwork = new Set(target.networkIds ?? []);
     const inMyNetwork = viewerNetwork.has(targetId);
@@ -104,27 +110,31 @@ profileRouter.get("/:userId", requireAuth, async (req, res) => {
         neighborhood: neighborhood ? { id: neighborhood.id, name: neighborhood.name, metro: neighborhood.metro } : null,
         locationLabel: target.locationLabel ?? null,
         stats: {
-            hosted: allPlans.length,
+            hosted: allPlans.filter(showPlan).length,
             joined: joinedCount,
         },
         upcoming: plansOpen
-            ? await Promise.all(upcoming.map((p) => planSummary(p, viewerId)))
-            : await Promise.all(sharedUpcoming.map((p) => planSummary(p, viewerId))),
+            ? await Promise.all(upcoming.filter(showPlan).map((p) => planSummary(p, viewerId)))
+            : await Promise.all(sharedUpcoming.filter(showPlan).map((p) => planSummary(p, viewerId))),
         past: plansOpen
-            ? past.slice(0, 200).map((p) => ({
+            ? past.filter(showPlan).slice(0, 200).map((p, i) => ({
                 id: p.id,
                 title: p.title,
                 date: p.date,
                 wentCount: store.listParticipationsForPlan(p.id).filter((q) => q.state === "going").length,
-                flyerDataUrl: p.flyerDataUrl,
-                flyerLinkPreview: p.flyerLinkPreview,
+                // Flyers are base64 data URLs — multiple MB across a long history. The
+                // client only renders thumbnails for the first PAST_FLYER_LIMIT past
+                // plans, so skip the heavy image payload on the rest (keeps the row
+                // count intact for "See all plans").
+                flyerDataUrl: i < PAST_FLYER_LIMIT ? toImageUrl(p.flyerDataUrl) : undefined,
+                flyerLinkPreview: i < PAST_FLYER_LIMIT ? p.flyerLinkPreview : undefined,
                 planKind: p.planKind ?? "standard",
                 lockedAt: p.lockedAt ?? null,
             }))
             : [],
         sharedPlanId,
         socialLinks,
-        profilePhotos: target.profilePhotos ?? [],
+        profilePhotos: (target.profilePhotos ?? []).map((p) => toImageUrl(p)),
         plansGated: !plansOpen && !isSelf,
         profilePrivate: !isSelf && !plansOpen && !communitiesOpen,
         network: {

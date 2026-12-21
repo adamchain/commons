@@ -1,8 +1,37 @@
 import { isOnboardingFinished } from "./onboarding.js";
-import { combinedNeighborhoodScope, planVisibleToViewer, userHoods } from "./feedScope.js";
 import { store } from "../store.js";
 import { INTEREST_LABELS } from "../types/shared.js";
 const DAY_MS = 24 * 60 * 60 * 1000;
+function pairKey(a, b) {
+    return `${a}|${b}`;
+}
+/** One pass over neighborhoods so feed scoring doesn't rescan them per user. */
+function buildHoodLookup(neighborhoods) {
+    const byId = new Set(neighborhoods.map((n) => n.id));
+    const byLegacyId = new Map();
+    for (const n of neighborhoods) {
+        const oid = n._id;
+        if (oid != null)
+            byLegacyId.set(String(oid), n.id);
+    }
+    const scopeByHood = new Map();
+    for (const n of neighborhoods)
+        scopeByHood.set(n.id, [n.id, ...n.adjacent]);
+    const cache = new Map();
+    const resolveHood = (raw) => {
+        if (raw == null)
+            return undefined;
+        const trimmed = String(raw).trim();
+        if (!trimmed)
+            return undefined;
+        if (cache.has(trimmed))
+            return cache.get(trimmed);
+        const resolved = byId.has(trimmed) ? trimmed : byLegacyId.get(trimmed);
+        cache.set(trimmed, resolved);
+        return resolved;
+    };
+    return { scopeByHood, resolveHood };
+}
 function maxIso(a, b) {
     if (!a)
         return b ?? null;
@@ -68,8 +97,11 @@ function buildIndexes() {
         msgsByUser.set(m.senderId, list);
     }
     const dropoutsByUser = new Map();
+    let goingDropouts = 0;
     for (const d of store.listAllDropouts()) {
         dropoutsByUser.set(d.userId, (dropoutsByUser.get(d.userId) ?? 0) + 1);
+        if (d.fromState === "going")
+            goingDropouts++;
     }
     const declinesByUser = new Map();
     for (const d of store.listAllDeclines()) {
@@ -85,19 +117,125 @@ function buildIndexes() {
         hostedByUser.set(p.creatorId, list);
     }
     const upcomingPlans = allPlans.filter((p) => !p.cancelledAt && new Date(p.date).getTime() >= today.getTime());
+    const suggestionsByPlan = new Map();
+    for (const s of store.listAllPlanSuggestions()) {
+        suggestionsByPlan.set(s.planId, (suggestionsByPlan.get(s.planId) ?? 0) + 1);
+    }
+    const userById = new Map();
+    const blocked = new Set();
+    const ejected = new Set();
+    for (const u of store.listUsers()) {
+        userById.set(u.id, u);
+        if (u.ejectedAt)
+            ejected.add(u.id);
+        for (const id of u.blockedUserIds ?? [])
+            blocked.add(pairKey(u.id, id));
+    }
+    const openRsvp = new Set();
+    for (const [userId, list] of partsByUser) {
+        for (const pa of list) {
+            if (pa.state === "going" || pa.state === "interested")
+                openRsvp.add(pairKey(pa.planId, userId));
+        }
+    }
+    const reportedPlan = new Set();
+    for (const r of store.listReports()) {
+        if (r.planId)
+            reportedPlan.add(pairKey(r.reporterId, r.planId));
+    }
+    const activeMember = new Set();
+    for (const m of store.listAllCommunityMembers()) {
+        if (m.status === "active")
+            activeMember.add(pairKey(m.communityId, m.userId));
+    }
+    const neighborhoods = store.listNeighborhoods();
+    const { scopeByHood, resolveHood } = buildHoodLookup(neighborhoods);
     return {
         now,
         todayMs: today.getTime(),
         since21: isoAgo(21),
-        hoodName: new Map(store.listNeighborhoods().map((n) => [n.id, n.name])),
+        hoodName: new Map(neighborhoods.map((n) => [n.id, n.name])),
         partsByUser,
         goingByPlan,
         msgsByUser,
         dropoutsByUser,
+        goingDropouts,
         declinesByUser,
         hostedByUser,
         upcomingPlans,
+        suggestionsByPlan,
+        userById,
+        blocked,
+        ejected,
+        reportedPlan,
+        activeMember,
+        openRsvp,
+        scopeByHood,
+        resolveHood,
     };
+}
+function hoodsOf(user, idx) {
+    const raw = user.neighborhoodIds?.length
+        ? user.neighborhoodIds
+        : user.neighborhoodId
+            ? [user.neighborhoodId]
+            : [];
+    const out = [];
+    const seen = new Set();
+    for (const id of raw) {
+        const resolved = idx.resolveHood(id);
+        if (!resolved || seen.has(resolved))
+            continue;
+        seen.add(resolved);
+        out.push(resolved);
+    }
+    return out;
+}
+/** Same rules as planVisibleToViewer, using the indexes built above. */
+function planVisible(plan, me, idx) {
+    if (plan.creatorId !== me.id) {
+        if (idx.blocked.has(pairKey(me.id, plan.creatorId)) || idx.blocked.has(pairKey(plan.creatorId, me.id))) {
+            return false;
+        }
+        if (idx.ejected.has(plan.creatorId))
+            return false;
+        if (idx.reportedPlan.has(pairKey(me.id, plan.id)))
+            return false;
+    }
+    if (plan.communityId && plan.communityVisibility === "community_only") {
+        if (plan.creatorId === me.id)
+            return true;
+        if (!idx.activeMember.has(pairKey(plan.communityId, me.id)))
+            return false;
+    }
+    const visibility = plan.visibility ?? "everyone";
+    if (visibility === "network") {
+        if (plan.creatorId === me.id)
+            return true;
+        if (idx.userById.get(plan.creatorId)?.networkIds?.includes(me.id))
+            return true;
+        if (idx.openRsvp.has(pairKey(plan.id, me.id)))
+            return true;
+        return false;
+    }
+    if (visibility === "community") {
+        const tag = plan.visibilityCommunityTag;
+        if (!tag)
+            return true;
+        return me.interests.includes(tag);
+    }
+    return true;
+}
+function feedScope(user, idx) {
+    const hoods = hoodsOf(user, idx);
+    if (hoods.length === 0)
+        return null;
+    const set = new Set();
+    for (const id of hoods) {
+        for (const scoped of idx.scopeByHood.get(id) ?? [])
+            set.add(scoped);
+    }
+    return set.size > 0 ? set : null;
 }
 function lastActiveAt(user, idx) {
     let last = user.createdAt;
@@ -113,14 +251,13 @@ function lastActiveAt(user, idx) {
     return last;
 }
 function hoodLabel(user, idx) {
-    const hid = userHoods(user)[0] ?? user.neighborhoodId;
+    const hid = hoodsOf(user, idx)[0] ?? user.neighborhoodId;
     if (!hid)
         return null;
     return idx.hoodName.get(hid) ?? hid;
 }
 function feedStats(user, idx) {
-    const scope = combinedNeighborhoodScope(user);
-    const hoodSet = scope ? new Set(scope) : null;
+    const hoodSet = feedScope(user, idx);
     const interests = new Set(user.interests ?? []);
     const rsvpIds = new Set((idx.partsByUser.get(user.id) ?? []).map((p) => p.planId));
     let upcoming = 0;
@@ -129,7 +266,7 @@ function feedStats(user, idx) {
         const inScope = !hoodSet || hoodSet.has(p.neighborhoodId) || p.creatorId === user.id || rsvpIds.has(p.id);
         if (!inScope)
             continue;
-        if (!planVisibleToViewer(p, user))
+        if (!planVisible(p, user, idx))
             continue;
         upcoming++;
         if (p.tags.some((t) => interests.has(t)))
@@ -268,8 +405,17 @@ function classifyUser(user, idx) {
 function severityRank(s) {
     return { critical: 0, high: 1, medium: 2, low: 3 }[s];
 }
-export function analyzeUserBehavior(user) {
+const INDEX_TTL_MS = 30_000;
+let indexCache = null;
+function getIndexes(fresh = false) {
+    if (!fresh && indexCache && Date.now() - indexCache.at < INDEX_TTL_MS)
+        return indexCache.idx;
     const idx = buildIndexes();
+    indexCache = { at: Date.now(), idx };
+    return idx;
+}
+export function analyzeUserBehavior(user) {
+    const idx = getIndexes();
     const c = classifyUser(user, idx);
     return {
         segment: c.segment,
@@ -281,8 +427,8 @@ export function analyzeUserBehavior(user) {
         suggestions: c.suggestions,
     };
 }
-export function runBehaviorAgent(allUsers) {
-    const idx = buildIndexes();
+export function runBehaviorAgent(allUsers, opts) {
+    const idx = getIndexes(opts?.fresh === true);
     const live = allUsers.filter((u) => !u.ejectedAt);
     const verified = live.filter((u) => (u.accountSource ?? "verify") !== "seed");
     const focus = verified.length > 0 ? verified : live;
@@ -310,7 +456,7 @@ export function runBehaviorAgent(allUsers) {
     const active7d = classified.filter((c) => (c.row.daysSinceActive ?? 999) <= 7).length;
     const usersByHood = new Map();
     for (const u of focus) {
-        const hid = userHoods(u)[0] ?? u.neighborhoodId ?? "_none";
+        const hid = hoodsOf(u, idx)[0] ?? u.neighborhoodId ?? "_none";
         const list = usersByHood.get(hid) ?? [];
         list.push(u);
         usersByHood.set(hid, list);
@@ -318,7 +464,7 @@ export function runBehaviorAgent(allUsers) {
     const feedHealth = [...usersByHood.entries()]
         .filter(([id]) => id !== "_none")
         .map(([neighborhoodId, users]) => {
-        const scope = new Set(store.neighborhoodScope(neighborhoodId));
+        const scope = new Set(idx.scopeByHood.get(neighborhoodId) ?? []);
         const upcoming = idx.upcomingPlans.filter((p) => scope.has(p.neighborhoodId)).length;
         const status = upcoming < 2 ? "barren" : upcoming < 5 ? "thin" : upcoming < 10 ? "ok" : "healthy";
         return {
@@ -486,7 +632,7 @@ export function runBehaviorAgent(allUsers) {
             severity: ghosting.length >= 4 ? "high" : "medium",
             title: "Going → drop-out pattern",
             why: `${ghosting.length} members drop Going often enough that plans look full then shrink. That trains hosts to stop posting.`,
-            evidence: [`${store.listAllDropouts().filter((d) => d.fromState === "going").length} going-dropouts logged overall`],
+            evidence: [`${idx.goingDropouts} going-dropouts logged overall`],
             actions: [
                 "Confirm 2h / day-before reminders are reaching these users.",
                 "Follow up after a drop-out with a lighter interested-only ask next time.",
@@ -535,7 +681,7 @@ export function runBehaviorAgent(allUsers) {
     const lookingForEmpty = idx.upcomingPlans.filter((p) => {
         if ((p.planKind ?? "standard") !== "looking_for")
             return false;
-        return store.listPlanSuggestions(p.id).length === 0;
+        return (idx.suggestionsByPlan.get(p.id) ?? 0) === 0;
     });
     if (lookingForEmpty.length >= 2) {
         suggestions.push(suggestion({

@@ -1,18 +1,61 @@
 import { Router } from "express";
 import { isAdminPhone } from "../lib/adminPhones.js";
-import { sessionVersionMatches, signSessionToken, verifySessionToken } from "../lib/jwt.js";
+import { sessionVersionMatches, verifySessionToken } from "../lib/jwt.js";
+import { setSessionCookie } from "../lib/sessionCookie.js";
 import { normalizePhone } from "../lib/phone.js";
 import { checkPhoneVerification, isTwilioVerifyConfigured, startPhoneVerification, verificationStillOpen, } from "../lib/verify.js";
 import { rateLimit } from "../middleware/rateLimit.js";
 import { requireAuth } from "../middleware/requireAuth.js";
+import { toImageUrl, fromImageUrl } from "../lib/imageCache.js";
 import { INVITE_CODES_PER_USER, normalizeInviteCode, store } from "../store.js";
 import { createUser, deleteUser, findUserByPhone, findUserById, updateUser } from "../userRepo.js";
 import { DEFAULT_NOTIFICATION_PREFS, } from "../types/shared.js";
 import { planHasEnded } from "../lib/planTime.js";
 import { nextNetworkPrompt, otherGoingIds, userWasGoing } from "../lib/networkPrompt.js";
-import { emit } from "../lib/notify.js";
+import { emit, resolveNotificationPrefs } from "../lib/notify.js";
 import { textBlockedReason } from "../lib/contentFilter.js";
-import { isLaunchAccessCode } from "../lib/accessCodes.js";
+import { communitySlugForAccessCode, isLaunchAccessCode } from "../lib/accessCodes.js";
+import { findLiveCommunityBySlug } from "../lib/communityPublic.js";
+import { sendCompleteRegistration } from "../lib/metaConversions.js";
+function clipAttr(value, max) {
+    if (typeof value !== "string")
+        return undefined;
+    const text = value.trim().slice(0, max);
+    return text || undefined;
+}
+function clipToken(value, max) {
+    const text = clipAttr(value, max);
+    if (!text || !/^[A-Za-z0-9._~:-]+$/.test(text))
+        return undefined;
+    return text;
+}
+function cleanPlatform(raw) {
+    if (raw === "web" || raw === "ios" || raw === "android")
+        return raw;
+    return null;
+}
+/** First-touch signup source sent by the client. Drop anything that isn't a short label. */
+function cleanSignupSource(raw) {
+    if (!raw || typeof raw !== "object")
+        return null;
+    const body = raw;
+    const label = clipAttr(body.label, 40);
+    if (!label || !/^[A-Za-z0-9 ._+-]{1,40}$/.test(label))
+        return null;
+    return {
+        label,
+        utmSource: clipAttr(body.utmSource, 80),
+        utmMedium: clipAttr(body.utmMedium, 80),
+        utmCampaign: clipAttr(body.utmCampaign, 120),
+        referrer: clipAttr(body.referrer, 120),
+        landingPath: clipAttr(body.landingPath, 200),
+        fbclid: clipToken(body.fbclid, 200),
+        ttclid: clipToken(body.ttclid, 200),
+        gclid: clipToken(body.gclid, 200),
+        fbp: clipToken(body.fbp, 120),
+        fbc: clipToken(body.fbc, 200),
+    };
+}
 const US_STATE_ABBR = {
     Alabama: "AL", Alaska: "AK", Arizona: "AZ", Arkansas: "AR", California: "CA",
     Colorado: "CO", Connecticut: "CT", Delaware: "DE", "District of Columbia": "DC",
@@ -72,16 +115,6 @@ function parseTwilioError(err) {
         message: typeof maybe.message === "string" ? maybe.message : undefined,
     };
 }
-export function setSessionCookie(res, userId, sessionVersion = 0) {
-    const token = signSessionToken(userId, sessionVersion);
-    res.cookie("session", token, {
-        httpOnly: true,
-        sameSite: "lax",
-        secure: process.env.NODE_ENV === "production",
-        maxAge: 1000 * 60 * 60 * 24 * 30,
-    });
-    return token;
-}
 function generateCode() {
     return String(Math.floor(100000 + Math.random() * 900000));
 }
@@ -104,7 +137,7 @@ export function meFromUser(user) {
         interests: user.interests,
         avatarSeed: user.avatarSeed,
         avatarStyle: user.avatarStyle,
-        avatarPhotoDataUrl: user.avatarPhotoDataUrl,
+        avatarPhotoDataUrl: toImageUrl(user.avatarPhotoDataUrl),
         avatarParams: user.avatarParams,
         onboardingComplete: user.onboardingComplete,
         createdAt: user.createdAt,
@@ -112,12 +145,12 @@ export function meFromUser(user) {
         // Self always sees own social links — visibility check applies only to
         // other-viewer profile reads (see /api/profile).
         socialLinks: user.socialLinks,
-        profilePhotos: user.profilePhotos?.length ? user.profilePhotos : [],
+        profilePhotos: user.profilePhotos?.length ? user.profilePhotos.map((p) => toImageUrl(p)) : [],
         canAccessAdmin: isAdminPhone(user.phoneNumber),
         guidelinesAcknowledgedAt: user.guidelinesAcknowledgedAt ?? null,
         termsAcceptedAt: user.termsAcceptedAt ?? null,
         privacyAcceptedAt: user.privacyAcceptedAt ?? null,
-        notificationPrefs: { ...DEFAULT_NOTIFICATION_PREFS, ...(user.notificationPrefs ?? {}) },
+        notificationPrefs: resolveNotificationPrefs(user.notificationPrefs),
         blockedUserIds: user.blockedUserIds?.length ? user.blockedUserIds : [],
         discoverableBySearch: user.discoverableBySearch !== false,
         profilePublic: user.profilePublic === true,
@@ -130,6 +163,9 @@ export function meFromUser(user) {
             ? { lat: user.locationLat, lng: user.locationLng }
             : null,
         locationPromptAnsweredAt: user.locationPromptAnsweredAt ?? null,
+        heardAbout: user.heardAbout ?? null,
+        invitedByName: user.invitedByName ?? null,
+        signupSurveyAnsweredAt: user.signupSurveyAnsweredAt ?? null,
     };
 }
 async function userToMe(userId) {
@@ -296,6 +332,15 @@ authRouter.post("/verify-code", limitVerifyByPhone, limitVerifyByIp, async (req,
     // F.9 — every new account lands with at least one notification instead of
     // an empty bell. Best-effort: never block sign-in on this.
     if (isNewUser) {
+        const signupSource = cleanSignupSource(req.body?.attribution);
+        const signupPlatform = cleanPlatform(req.body?.platform);
+        if (signupSource || signupPlatform) {
+            user =
+                (await updateUser(user.id, {
+                    ...(signupSource ? { signupSource } : {}),
+                    ...(signupPlatform ? { signupPlatform } : {}),
+                })) ?? user;
+        }
         void emit({
             userId: user.id,
             kind: "welcome",
@@ -306,7 +351,19 @@ authRouter.post("/verify-code", limitVerifyByPhone, limitVerifyByIp, async (req,
         });
     }
     const token = setSessionCookie(res, user.id, user.sessionVersion ?? 0);
-    res.json({ ...meFromUser(user), token });
+    res.json({ ...meFromUser(user), token, created: isNewUser });
+});
+/** A web signup opened the installed app. Recorded once. */
+authRouter.post("/opened-mobile", requireAuth, async (req, res) => {
+    const user = await findUserById(String(req.userId));
+    if (!user) {
+        res.status(401).json({ error: "Unauthorized" });
+        return;
+    }
+    if (user.signupPlatform === "web" && !user.mobileOpenedAt) {
+        await updateUser(user.id, { mobileOpenedAt: new Date().toISOString() });
+    }
+    res.json({ ok: true });
 });
 authRouter.get("/me", requireAuth, async (req, res) => {
     const me = await userToMe(String(req.userId));
@@ -411,14 +468,17 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
         patch.avatarSeed = req.body.avatarSeed;
     if (typeof req.body?.avatarStyle === "string")
         patch.avatarStyle = req.body.avatarStyle;
+    // fromImageUrl: if the client re-sent the proxy URL we served, store the
+    // original base64 back rather than a link to ourselves.
     if (typeof req.body?.avatarPhotoDataUrl === "string")
-        patch.avatarPhotoDataUrl = req.body.avatarPhotoDataUrl;
+        patch.avatarPhotoDataUrl = fromImageUrl(req.body.avatarPhotoDataUrl);
     if (req.body?.avatarPhotoDataUrl === null)
         patch.avatarPhotoDataUrl = null;
     if (typeof req.body?.avatarParams === "string")
         patch.avatarParams = req.body.avatarParams;
     if (req.body?.avatarParams === null)
         patch.avatarParams = null;
+    let registrationEventId;
     if (typeof req.body?.onboardingComplete === "boolean") {
         // Photo is required to finish onboarding — reject completion without one so
         // Path B (cleared local data / partial profiles) can't skip the photo step.
@@ -432,8 +492,22 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
                 res.status(400).json({ error: "Add a photo to finish onboarding" });
                 return;
             }
+            if (existing && !existing.onboardingComplete) {
+                const eventId = clipToken(req.body?.registrationEventId, 80);
+                if (eventId && eventId.length >= 8)
+                    registrationEventId = eventId;
+            }
         }
         patch.onboardingComplete = req.body.onboardingComplete;
+    }
+    if (typeof req.body?.heardAbout === "string") {
+        patch.heardAbout = clipAttr(req.body.heardAbout, 80) ?? "";
+    }
+    if (typeof req.body?.invitedByName === "string") {
+        patch.invitedByName = clipAttr(req.body.invitedByName, 80) ?? "";
+    }
+    if (req.body?.signupSurveyAnswered === true) {
+        patch.signupSurveyAnsweredAt = new Date().toISOString();
     }
     if (req.body?.guidelinesAcknowledged === true) {
         patch.guidelinesAcknowledgedAt = new Date().toISOString();
@@ -475,7 +549,9 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
             return;
         }
         const photos = [];
-        for (const item of incoming) {
+        for (const raw of incoming) {
+            // Kept photos come back as the proxy URL we served — rehydrate to base64.
+            const item = typeof raw === "string" ? fromImageUrl(raw) : raw;
             if (typeof item !== "string" || !item.startsWith("data:image/") || item.length > 450_000) {
                 res.status(400).json({ error: "Couldn't use one of those photos. Try a smaller image." });
                 return;
@@ -494,12 +570,32 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
         const existing = (await findUserById(userId))?.notificationPrefs ?? {};
         patch.notificationPrefs = { ...existing, ...next };
     }
-    const blockedText = textBlockedReason(patch.firstName, patch.lastName, patch.bio);
+    const blockedText = textBlockedReason(patch.firstName, patch.lastName, patch.bio, patch.heardAbout, patch.invitedByName);
     if (blockedText) {
         res.status(400).json({ error: blockedText });
         return;
     }
     await updateUser(userId, patch);
+    if (registrationEventId) {
+        const saved = await findUserById(userId);
+        if (saved) {
+            const origin = req.get("origin");
+            const ip = req.ip?.replace(/^::ffff:/, "");
+            void sendCompleteRegistration({
+                eventId: registrationEventId,
+                platform: saved.signupPlatform ?? null,
+                phoneNumber: saved.phoneNumber,
+                userId: saved.id,
+                origin,
+                ip,
+                userAgent: req.get("user-agent"),
+                fbp: clipToken(req.body?.metaFbp, 120) ?? saved.signupSource?.fbp,
+                fbc: clipToken(req.body?.metaFbc, 200) ?? saved.signupSource?.fbc,
+            }).catch((err) => {
+                console.error("[meta] conversions api failed", err instanceof Error ? err.message : "");
+            });
+        }
+    }
     // Auto-join the forum for each interest the user just saved (onboarding or
     // Settings → Interests). Never auto-leaves — see syncForumMembershipsFromInterests.
     if (patch.interests) {
@@ -582,7 +678,20 @@ authRouter.post("/redeem-code", requireAuth, async (req, res) => {
     // Shared launch codes live in Mongo and can be used by anyone. The App Store
     // build already posts unknown codes here, so a new code works without an update.
     if (await isLaunchAccessCode(code)) {
-        res.json({ ok: true });
+        const slug = communitySlugForAccessCode(code);
+        const community = slug ? findLiveCommunityBySlug(slug) : undefined;
+        if (community) {
+            const existing = store.findCommunityMembership(community.id, userId);
+            if (existing?.role !== "organizer") {
+                store.upsertCommunityMembership({
+                    communityId: community.id,
+                    userId,
+                    role: "member",
+                    status: "active",
+                });
+            }
+        }
+        res.json({ ok: true, communityId: community?.id ?? null, communitySlug: slug });
         return;
     }
     const row = store.findInviteCodeByCode(code);
@@ -628,20 +737,20 @@ authRouter.get("/network-prompt", requireAuth, async (req, res) => {
     // Persist the nudge as a notification too, so the user has a record of it
     // even after the modal closes. Dedup'd per (user, plan) so dismissing the
     // modal doesn't keep producing new entries.
+    res.json({ prompt });
     if (prompt) {
         const otherNames = prompt.others
             .map((o) => o.firstName)
             .slice(0, 3)
             .join(", ");
-        await emit({
+        void emit({
             userId,
             kind: "postPlanNetworkNudge",
             body: `You went to "${prompt.planTitle}" with ${prompt.others.length} ${prompt.others.length === 1 ? "person" : "people"}${otherNames ? ` (${otherNames})` : ""} — add them to your network?`,
             planId: prompt.planId,
             dedupKey: `postPlanNetworkNudge:${prompt.planId}:${userId}`,
-        });
+        }).catch(() => undefined);
     }
-    res.json({ prompt });
 });
 authRouter.post("/network-add", requireAuth, async (req, res) => {
     const userId = String(req.userId);
@@ -652,7 +761,7 @@ authRouter.post("/network-add", requireAuth, async (req, res) => {
         return;
     }
     const plan = store.findPlanById(planId);
-    if (!plan || !planHasEnded(plan)) {
+    if (!plan || (plan.happenedOutcome !== "yes" && !planHasEnded(plan))) {
         res.status(400).json({ error: "This plan isn’t ready for network adds yet" });
         return;
     }
@@ -687,6 +796,7 @@ authRouter.post("/network-add", requireAuth, async (req, res) => {
             targetId: id,
             kind: "network",
             source: "post_plan_modal",
+            planId,
         });
     }
     const me = await userToMe(userId);
@@ -710,13 +820,13 @@ export async function ensureConnectRequest(userId, targetId) {
         return "connected";
     if ((viewer.incomingNetworkRequests ?? []).includes(targetId)) {
         await connectNetwork(userId, targetId);
-        await emit({
+        void emit({
             userId: targetId,
             kind: "networkAccepted",
             body: `${viewer.firstName || "Someone"} connected with you on COMMONS`,
             dedupKey: `networkAccepted:${userId}:${targetId}`,
             profileUserId: userId,
-        });
+        }).catch(() => undefined);
         return "connected";
     }
     const targetIncoming = new Set(target.incomingNetworkRequests ?? []);
@@ -726,13 +836,13 @@ export async function ensureConnectRequest(userId, targetId) {
     }
     // Already on their request list used to return quietly. If the first
     // notification never landed, asking again has to tell them again.
-    await emit({
+    void emit({
         userId: targetId,
         kind: "networkRequest",
         body: `${viewer.firstName || "Someone"} wants to join your network. Accept to connect.`,
         dedupKey: `networkRequest:${userId}:${targetId}:${Date.now()}`,
         profileUserId: userId,
-    });
+    }).catch(() => undefined);
     return "requested";
 }
 authRouter.post("/friend-add", requireAuth, async (req, res) => {
@@ -774,14 +884,14 @@ authRouter.post("/network-accept", requireAuth, async (req, res) => {
         return;
     }
     await connectNetwork(userId, requesterId);
-    await emit({
+    res.json({ ok: true, me: await userToMe(userId) });
+    void emit({
         userId: requesterId,
         kind: "networkAccepted",
         body: `${me.firstName || "Someone"} accepted your network request`,
         dedupKey: `networkAccepted:${userId}:${requesterId}`,
         profileUserId: userId,
-    });
-    res.json({ ok: true, me: await userToMe(userId) });
+    }).catch(() => undefined);
 });
 /** Decline (or cancel) a pending request from `userId`. */
 authRouter.post("/network-decline", requireAuth, async (req, res) => {
@@ -823,18 +933,16 @@ async function connectNetwork(aId, bId) {
         return;
     const sender = await findUserById(released.senderId);
     const senderName = sender?.firstName || "Someone";
-    for (const recipientId of released.revealedTo) {
-        if (recipientId === released.senderId)
-            continue;
-        await emit({
-            userId: recipientId,
-            kind: "newGroupChatMessage",
-            body: `${senderName}: ${released.preview}`,
-            conversationId: released.conversationId,
-            profileUserId: released.senderId,
-            dedupKey: `heldDmReveal:${released.conversationId}:${recipientId}`,
-        });
-    }
+    void Promise.all(released.revealedTo
+        .filter((recipientId) => recipientId !== released.senderId)
+        .map((recipientId) => emit({
+        userId: recipientId,
+        kind: "newGroupChatMessage",
+        body: `${senderName}: ${released.preview}`,
+        conversationId: released.conversationId,
+        profileUserId: released.senderId,
+        dedupKey: `heldDmReveal:${released.conversationId}:${recipientId}`,
+    }))).catch(() => undefined);
 }
 authRouter.post("/friend-remove", requireAuth, async (req, res) => {
     const userId = String(req.userId);
@@ -896,7 +1004,7 @@ authRouter.get("/network", requireAuth, async (req, res) => {
             neighborhoodId: u.neighborhoodId ?? null,
             avatarSeed: u.avatarSeed,
             avatarStyle: u.avatarStyle,
-            avatarPhotoDataUrl: u.avatarPhotoDataUrl,
+            avatarPhotoDataUrl: toImageUrl(u.avatarPhotoDataUrl),
             avatarParams: u.avatarParams,
             neighborhoodName: hoodId ? (store.findNeighborhoodById(hoodId)?.name ?? null) : null,
             mutualCount: (u.networkIds ?? []).filter((id) => viewerNetwork.has(id)).length,

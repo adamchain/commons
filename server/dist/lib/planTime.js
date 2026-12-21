@@ -9,6 +9,27 @@ export function thisWeekAnchorDate(now = new Date()) {
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}-${m}-${day}`;
 }
+/** Saturday of the calendar week that contains `isoDay`, or that day when it is already Saturday. */
+export function saturdayOnOrAfter(isoDay) {
+    const day = isoDay.slice(0, 10);
+    const [y, m, d] = day.split("-").map(Number);
+    if (!y || !m || !d)
+        return day;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    dt.setUTCDate(dt.getUTCDate() + (6 - dt.getUTCDay()));
+    return dt.toISOString().slice(0, 10);
+}
+/**
+ * When a "This week" plan actually ends. The stored date is only a sort anchor
+ * and older posts saved the day they were created, which made the week look
+ * over a few days early.
+ */
+export function thisWeekEndDay(plan) {
+    const stored = plan.date.slice(0, 10);
+    const created = calendarDayFromIso(plan.createdAt) ?? "";
+    const base = created && created > stored ? created : stored;
+    return saturdayOnOrAfter(base);
+}
 /** Plans are Philly plans. The API runs in UTC, so wall-clock times are
  *  interpreted in this zone — otherwise a 7pm plan fires at 3pm. */
 export const PLAN_TIME_ZONE = "America/New_York";
@@ -74,7 +95,7 @@ export function zonedTimestamp(day, hms) {
         guess = wallAsUtc - tzOffsetMs(new Date(guess));
     return guess;
 }
-/** YYYY-MM-DD in the plan zone. `toISOString()` flips the day after 8pm ET. */
+/** YYYY-MM-DD in the plan zone. `toISOString()` flips the day at midnight UTC, which is evening in New York. */
 export function calendarDayInPlanZone(now = new Date()) {
     return new Intl.DateTimeFormat("en-CA", {
         timeZone: PLAN_TIME_ZONE,
@@ -82,6 +103,45 @@ export function calendarDayInPlanZone(now = new Date()) {
         month: "2-digit",
         day: "2-digit",
     }).format(now);
+}
+/** Calendar day of an instant in America/New_York. A date-only string is already a calendar day. */
+export function calendarDayFromIso(iso) {
+    if (!iso)
+        return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso))
+        return iso;
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t))
+        return null;
+    return calendarDayInPlanZone(new Date(t));
+}
+const WEEKDAY_INDEX = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+};
+/** Weekday (0 = Sunday) and hour (0–23) in America/New_York. */
+export function weekdayHourInPlanZone(iso) {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t))
+        return null;
+    const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: PLAN_TIME_ZONE,
+        weekday: "short",
+        hour: "2-digit",
+        hourCycle: "h23",
+    }).formatToParts(new Date(t));
+    const weekday = WEEKDAY_INDEX[parts.find((p) => p.type === "weekday")?.value ?? ""];
+    let hour = Number(parts.find((p) => p.type === "hour")?.value);
+    if (hour === 24)
+        hour = 0;
+    if (weekday === undefined || !Number.isInteger(hour) || hour < 0 || hour > 23)
+        return null;
+    return { weekday, hour };
 }
 /** Approximate end instant for “past”, reminders, and sorting. */
 export function planEndTimestamp(plan) {
@@ -98,11 +158,27 @@ export function planEndTimestamp(plan) {
     }
     return start + 4 * 60 * 60 * 1000;
 }
+/**
+ * A real date that is already over. Anytime ideas are not past.
+ * A past plan should only be asked "Did it happen?" — not "Still on?".
+ */
+export function datedPlanIsPast(plan, now = new Date()) {
+    if (plan.cancelledAt || plan.expiredAt)
+        return true;
+    if (plan.isFlexibleDate && !plan.lockedAt)
+        return false;
+    const day = (plan.date ?? "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("2099"))
+        return false;
+    if (day < calendarDayInPlanZone(now))
+        return true;
+    return planHasEnded(plan, now);
+}
 export function planHasEnded(plan, now = new Date()) {
     if (plan.isFlexibleDate && !plan.lockedAt)
         return false;
     if (plan.isThisWeek && !plan.lockedAt) {
-        const weekEnd = zonedTimestamp(plan.date.slice(0, 10), "23:59:59");
+        const weekEnd = zonedTimestamp(thisWeekEndDay(plan), "23:59:59");
         return weekEnd < now.getTime();
     }
     return planEndTimestamp(plan) < now.getTime();
@@ -112,7 +188,7 @@ export function planFeedHasPassed(plan, now = new Date()) {
     if (plan.isFlexibleDate && !plan.lockedAt)
         return false;
     if (plan.isThisWeek && !plan.lockedAt) {
-        const weekEnd = zonedTimestamp(plan.date.slice(0, 10), "23:59:59");
+        const weekEnd = zonedTimestamp(thisWeekEndDay(plan), "23:59:59");
         return weekEnd < now.getTime();
     }
     const day = plan.date.slice(0, 10);

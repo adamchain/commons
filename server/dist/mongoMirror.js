@@ -222,6 +222,20 @@ export const mongoMirror = {
     upsertCommunity(c) {
         upsert(CommunityModel, c, `upsertCommunity ${c.id}`);
     },
+    /**
+     * Update a few community fields without rewriting the whole document.
+     * A full upsert re-sends the cover photo and fails closed when that
+     * document is too large or fails validation — which dropped organizer
+     * transfers on the floor while the membership role change still saved.
+     */
+    patchCommunity(id, patch) {
+        if (!isMongoConnected())
+            return;
+        const p = CommunityModel.updateOne({ id }, { $set: patch })
+            .exec()
+            .catch((err) => fail(`patchCommunity ${id}`, err));
+        track(p);
+    },
     deleteCommunity(id) {
         removeById(CommunityModel, id, `deleteCommunity ${id}`);
     },

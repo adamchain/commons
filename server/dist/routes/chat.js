@@ -8,12 +8,15 @@ import { emit } from "../lib/notify.js";
 import { ensureConnectRequest } from "./auth.js";
 import { communityCreationBlockReason, communityMembershipBlockReason, isCommunityOrganizer, } from "../lib/communityAccess.js";
 import { isGcsConfigured, parseDataUrl, uploadCardImage } from "../lib/gcs.js";
+import { toImageUrl } from "../lib/imageCache.js";
 import { textBlockedReason } from "../lib/contentFilter.js";
 import { planHasEnded } from "../lib/planTime.js";
 const MAX_CHAT_IMAGE_CHARS = 1_600_000;
+// A network group is you plus up to this many others.
+const MAX_GROUP_MEMBERS = 24;
 /** Build the inline messages array for ?messages=1 responses. */
 export async function inlineMessages(convId, userId, hostId) {
-    const raw = store.listMessagesForConversation(convId).filter((m) => {
+    let raw = store.listMessagesForConversation(convId).filter((m) => {
         if (m.kind === "system")
             return true;
         if (m.senderId === userId)
@@ -26,11 +29,9 @@ export async function inlineMessages(convId, userId, hostId) {
             return false;
         return true;
     });
+    if (raw.length > 200)
+        raw = raw.slice(-200);
     return Promise.all(raw.map((m) => toMessageDto(m, userId, hostId)));
-}
-/** Real messages from other people. System lines don't light the inbox badge. */
-function humanUnread(msgs, userId) {
-    return msgs.filter((m) => m.kind !== "system" && m.senderId !== userId && !m.readBy.includes(userId)).length;
 }
 function messagePreview(msg) {
     if (msg.kind === "poll")
@@ -48,12 +49,6 @@ function lastSenderName(msg) {
         return null;
     const name = store.findUserById(msg.senderId)?.firstName?.trim();
     return name || null;
-}
-/** Inbox rows can't carry uploaded photos — a few data-URLs stall the whole screen. */
-function inboxCover(url) {
-    if (!url || url.startsWith("data:"))
-        return null;
-    return url;
 }
 async function resolveChatImageUrl(raw) {
     if (raw.startsWith("http://") || raw.startsWith("https://")) {
@@ -73,6 +68,116 @@ async function resolveChatImageUrl(raw) {
         }
     }
     return raw;
+}
+/** Pings happen after the HTTP response so a 33-person plan chat doesn't stall the sender. */
+async function notifyNewChatMessage(conv, userId, message, storedBody) {
+    if (conv.type === "dm" && !conv.planId && !conv.communityId) {
+        const otherId = conv.participantIds.find((id) => id !== userId);
+        const stillHidden = !!otherId && (conv.hiddenFromUserIds ?? []).includes(otherId);
+        if (otherId && !stillHidden && !store.isBlockedEitherWay(userId, otherId)) {
+            if (store.hasLeftConversation(otherId, conv.id)) {
+                store.setConversationLeft(otherId, conv.id, false);
+            }
+            const sender = await findUserById(userId);
+            const senderName = sender?.firstName || "Someone";
+            const other = await findUserById(otherId);
+            const tagged = other ? mentionedUserIds(storedBody, [other]).has(otherId) : false;
+            await emit({
+                userId: otherId,
+                kind: "newGroupChatMessage",
+                body: tagged ? `${senderName} mentioned you` : `${senderName}: ${messagePreview(message)}`,
+                conversationId: conv.id,
+                profileUserId: userId,
+                dedupKey: tagged
+                    ? `mention:${message.id}:${otherId}`
+                    : `newDirectMessage:${message.id}:${otherId}`,
+            });
+        }
+        return;
+    }
+    if (conv.type !== "group")
+        return;
+    const sender = await findUserById(userId);
+    const senderName = sender?.firstName || "Someone";
+    const plan = store.findPlanById(conv.planId);
+    const community = conv.communityId ? store.findCommunityById(conv.communityId) : undefined;
+    const place = community?.name ?? plan?.title ?? conv.name ?? "your group";
+    const participants = storedBody.includes("@")
+        ? [...(await findUsersByIds(conv.participantIds)).values()]
+        : [];
+    const mentioned = mentionedUserIds(storedBody, participants);
+    const recipients = conv.planId
+        ? [...(planChatMemberIds(conv.planId) ?? [])]
+        : conv.participantIds;
+    await Promise.all(recipients.map(async (recipientId) => {
+        if (recipientId === userId)
+            return;
+        if (store.hasLeftConversation(recipientId, conv.id))
+            return;
+        if (store.isBlockedEitherWay(userId, recipientId))
+            return;
+        const tagged = mentioned.has(recipientId);
+        await emit({
+            userId: recipientId,
+            kind: "newGroupChatMessage",
+            body: tagged
+                ? `${senderName} mentioned you in "${place}"`
+                : `${senderName} in "${place}": ${messagePreview(message)}`,
+            planId: conv.planId,
+            communityId: conv.communityId ?? undefined,
+            conversationId: conv.id,
+            dedupKey: tagged
+                ? `mention:${message.id}:${recipientId}`
+                : `newGroupChatMessage:${message.id}:${recipientId}`,
+        });
+    }));
+}
+async function notifyNewPollMessage(conv, userId, message, question) {
+    if (conv.type === "dm" && !conv.planId && !conv.communityId) {
+        const otherId = conv.participantIds.find((id) => id !== userId);
+        const stillHidden = !!otherId && (conv.hiddenFromUserIds ?? []).includes(otherId);
+        if (otherId && !stillHidden && !store.isBlockedEitherWay(userId, otherId)) {
+            if (store.hasLeftConversation(otherId, conv.id)) {
+                store.setConversationLeft(otherId, conv.id, false);
+            }
+            const sender = await findUserById(userId);
+            const senderName = sender?.firstName || "Someone";
+            await emit({
+                userId: otherId,
+                kind: "newGroupChatMessage",
+                body: `${senderName}: ${truncate(question, 70)}`,
+                conversationId: conv.id,
+                profileUserId: userId,
+                dedupKey: `newDirectMessage:${message.id}:${otherId}`,
+            });
+        }
+        return;
+    }
+    if (conv.type !== "group")
+        return;
+    const sender = await findUserById(userId);
+    const senderName = sender?.firstName || "Someone";
+    const plan = store.findPlanById(conv.planId);
+    const planTitle = plan?.title ?? "your plan";
+    const recipients = conv.planId
+        ? [...(planChatMemberIds(conv.planId) ?? [])]
+        : conv.participantIds;
+    await Promise.all(recipients.map(async (recipientId) => {
+        if (recipientId === userId)
+            return;
+        if (store.hasLeftConversation(recipientId, conv.id))
+            return;
+        if (store.isBlockedEitherWay(userId, recipientId))
+            return;
+        await emit({
+            userId: recipientId,
+            kind: "newGroupChatMessage",
+            body: `${senderName} posted a poll in "${planTitle}": ${truncate(question, 70)}`,
+            planId: conv.planId,
+            conversationId: conv.id,
+            dedupKey: `newGroupChatMessage:${message.id}:${recipientId}`,
+        });
+    }));
 }
 export const chatRouter = Router();
 // For community group chats, being present in `participantIds` is not enough to
@@ -123,9 +228,76 @@ chatRouter.post("/dm", requireAuth, async (req, res) => {
         // out of a thread they had already started.
         store.setDmHiddenFrom(conv.id, otherId, true);
     }
+    // Opening the thread is what the inbox treats as read. The message poll used
+    // to be the only place that stamped readBy, so leaving within a few seconds
+    // left the thread looking unopened.
+    store.markConversationRead(conv.id, userId);
+    store.markMessageNotificationsRead(userId, conv.id);
     const dto = await toConversationDto(conv, userId);
     const withMessages = String(req.query.messages ?? "") === "1";
     res.json(withMessages ? { ...dto, messages: await inlineMessages(conv.id, userId, dto.hostId) } : dto);
+});
+// POST /api/dm/group { userIds: string[], name? } — start a group chat with
+// people in your network. Not tied to any plan or community; every added member
+// must already be connected to you.
+chatRouter.post("/dm/group", requireAuth, async (req, res) => {
+    const userId = String(req.userId);
+    const rawIds = Array.isArray(req.body?.userIds) ? req.body.userIds : [];
+    const name = String(req.body?.name ?? "").trim().slice(0, 60);
+    const nameBlocked = name ? textBlockedReason(name) : null;
+    if (nameBlocked) {
+        res.status(400).json({ error: nameBlocked });
+        return;
+    }
+    const memberIds = Array.from(new Set(rawIds
+        .map((id) => String(id ?? "").trim())
+        .filter((id) => id && id !== userId)));
+    if (memberIds.length < 2) {
+        res.status(400).json({ error: "Pick at least two people for a group chat." });
+        return;
+    }
+    if (memberIds.length > MAX_GROUP_MEMBERS) {
+        res.status(400).json({ error: `Groups can have up to ${MAX_GROUP_MEMBERS} other people.` });
+        return;
+    }
+    const me = await findUserById(userId);
+    if (!me) {
+        res.status(404).json({ error: "Couldn't find your account." });
+        return;
+    }
+    const network = new Set(me.networkIds ?? []);
+    const members = await findUsersByIds(memberIds);
+    for (const id of memberIds) {
+        if (!members.get(id)) {
+            res.status(404).json({ error: "Couldn't find one of those people." });
+            return;
+        }
+        if (!network.has(id)) {
+            res.status(403).json({ error: "You can only add people in your network." });
+            return;
+        }
+        if (store.isBlockedEitherWay(userId, id)) {
+            res.status(403).json({ error: "You can't add someone you've blocked." });
+            return;
+        }
+    }
+    const conv = store.createNetworkGroup(userId, memberIds, name || undefined);
+    const starterName = me.firstName || "Someone";
+    store.createSystemMessage(conv.id, `${starterName} started this group.`);
+    store.markConversationRead(conv.id, userId);
+    const dto = await toConversationDto(conv, userId);
+    const withMessages = String(req.query.messages ?? "") === "1";
+    res.status(201).json(withMessages ? { ...dto, messages: await inlineMessages(conv.id, userId, dto.hostId) } : dto);
+    const groupLabel = name ? `"${name}"` : "a group chat";
+    void Promise.all(memberIds.map((id) => emit({
+        userId: id,
+        kind: "newGroupChatMessage",
+        body: `${starterName} added you to ${groupLabel}`,
+        conversationId: conv.id,
+        dedupKey: `groupAdded:${conv.id}:${id}`,
+    }))).catch((err) => {
+        console.error("[chat] group-added notify failed", err instanceof Error ? err.message : err);
+    });
 });
 // GET /api/conversations — unified inbox: plan chats, community chats, and
 // network DMs. Upcoming plans always show; past plans only show once there's
@@ -149,7 +321,6 @@ chatRouter.get("/conversations", requireAuth, async (req, res) => {
             roleByPlan.set(part.planId, part.state);
     }
     const pinRank = new Map(store.pinnedConversationIds(userId).map((id, i) => [id, i]));
-    const threadMessages = (id) => (id ? store.listMessagesForConversation(id) : []);
     const summaries = [];
     for (const [planId, myRole] of roleByPlan) {
         const plan = store.findPlanById(planId);
@@ -163,9 +334,8 @@ chatRouter.get("/conversations", requireAuth, async (req, res) => {
         const conv = groups[0];
         if (groups.some((c) => store.hasLeftConversation(userId, c.id)))
             continue;
-        const msgs = threadMessages(conv?.id);
-        const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
-        const hasRealChatter = msgs.some((m) => m.kind !== "system");
+        const lastMsg = conv?.id ? store.peekLastMessage(conv.id) ?? null : null;
+        const hasRealChatter = conv?.id ? store.conversationHasNonSystem(conv.id) : false;
         const isUpcoming = (plan.date ?? "") >= todayIso;
         if (!isUpcoming && !hasRealChatter)
             continue;
@@ -179,13 +349,13 @@ chatRouter.get("/conversations", requireAuth, async (req, res) => {
             hostEmoji: plan.hostEmoji,
             planDate: plan.date,
             conversationId: conv?.id ?? null,
-            lastMessageAt: conv && msgs.length ? conv.lastMessageAt : null,
+            lastMessageAt: conv && lastMsg ? conv.lastMessageAt : null,
             lastMessagePreview: lastMsg ? messagePreview(lastMsg) : null,
             lastMessageSender: lastSenderName(lastMsg),
-            unreadCount: conv ? humanUnread(msgs, userId) : 0,
+            unreadCount: conv?.id ? store.countHumanUnread(conv.id, userId) : 0,
             participantCount,
             myRole,
-            coverImage: inboxCover(plan.flyerDataUrl ?? plan.flyerLinkPreview?.image),
+            coverImage: toImageUrl(plan.flyerDataUrl) || toImageUrl(plan.flyerLinkPreview?.image ?? null) || null,
             isIdea: plan.planKind === "looking_for" && !plan.lockedAt,
             pinned: conv ? pinRank.has(conv.id) : false,
             muted: conv ? store.isConversationMuted(userId, conv.id) : false,
@@ -204,42 +374,54 @@ chatRouter.get("/conversations", requireAuth, async (req, res) => {
         const conv = groups[0] ?? store.findCommunityConversation(community.id);
         if (groups.some((c) => store.hasLeftConversation(userId, c.id)))
             continue;
-        const msgs = threadMessages(conv?.id);
-        const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+        const lastMsg = conv?.id ? store.peekLastMessage(conv.id) ?? null : null;
         summaries.push({
             planId: "",
             planTitle: community.name,
             hostEmoji: "🏙️",
             planDate: community.createdAt.slice(0, 10),
             conversationId: conv?.id ?? null,
-            lastMessageAt: conv && msgs.length ? conv.lastMessageAt : null,
+            lastMessageAt: conv && lastMsg ? conv.lastMessageAt : null,
             lastMessagePreview: lastMsg ? messagePreview(lastMsg) : null,
             lastMessageSender: lastSenderName(lastMsg),
-            unreadCount: conv ? humanUnread(msgs, userId) : 0,
+            unreadCount: conv?.id ? store.countHumanUnread(conv.id, userId) : 0,
             participantCount: community.memberCount,
             myRole: community.organizerId === userId ? "hosting" : "going",
             communityId: community.id,
             communityName: community.name,
-            coverImage: inboxCover(community.coverImage),
+            coverImage: toImageUrl(community.coverImage ?? null),
             pinned: conv ? pinRank.has(conv.id) : false,
             muted: conv ? store.isConversationMuted(userId, conv.id) : false,
         });
     }
-    for (const conv of store.listDirectDms(userId)) {
+    const dmRows = store.listDirectDms(userId).filter((conv) => {
         if (store.hasLeftConversation(userId, conv.id))
-            continue;
+            return false;
         if (!conv.participantIds.includes(userId))
-            continue;
+            return false;
         if ((conv.hiddenFromUserIds ?? []).includes(userId))
-            continue;
+            return false;
         const otherId = conv.participantIds.find((id) => id !== userId);
-        if (!otherId || store.isBlockedEitherWay(userId, otherId))
+        if (!otherId)
+            return false;
+        return !store.isBlockedEitherWay(userId, otherId);
+    });
+    const groupRows = store.listNetworkGroups(userId).filter((conv) => {
+        if (store.hasLeftConversation(userId, conv.id))
+            return false;
+        return conv.participantIds.includes(userId);
+    });
+    const inboxUserIds = [
+        ...dmRows.map((c) => c.participantIds.find((id) => id !== userId)).filter((id) => Boolean(id)),
+        ...groupRows.flatMap((c) => c.participantIds.filter((id) => id !== userId).slice(0, 3)),
+    ];
+    const inboxUsers = await findUsersByIds(inboxUserIds);
+    for (const conv of dmRows) {
+        const otherId = conv.participantIds.find((id) => id !== userId);
+        if (!otherId)
             continue;
-        const other = await findUserById(otherId);
-        const msgs = threadMessages(conv.id);
-        // The other person stays hidden until they accept. The sender still sees
-        // the thread they just opened, even before the first message.
-        const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+        const other = inboxUsers.get(otherId);
+        const lastMsg = store.peekLastMessage(conv.id) ?? null;
         const name = [other?.firstName, other?.lastName].filter(Boolean).join(" ") || "Message";
         summaries.push({
             planId: "",
@@ -247,14 +429,49 @@ chatRouter.get("/conversations", requireAuth, async (req, res) => {
             hostEmoji: "💬",
             planDate: conv.createdAt.slice(0, 10),
             conversationId: conv.id,
-            lastMessageAt: msgs.length ? conv.lastMessageAt : null,
+            lastMessageAt: lastMsg ? conv.lastMessageAt : null,
             lastMessagePreview: lastMsg ? messagePreview(lastMsg) : null,
             lastMessageSender: lastSenderName(lastMsg),
-            unreadCount: humanUnread(msgs, userId),
+            unreadCount: store.countHumanUnread(conv.id, userId),
             participantCount: 2,
             myRole: "going",
             dmUserId: otherId,
-            coverImage: inboxCover(other?.avatarPhotoDataUrl),
+            coverImage: toImageUrl(other?.avatarPhotoDataUrl ?? null),
+            avatarSeed: other?.avatarSeed ?? otherId,
+            avatarStyle: other?.avatarStyle ?? "avataaars",
+            ...(other?.avatarParams ? { avatarParams: other.avatarParams } : {}),
+            pinned: pinRank.has(conv.id),
+            muted: store.isConversationMuted(userId, conv.id),
+        });
+    }
+    // Network group chats — group threads started from Messages, not tied to any
+    // plan or community. Keyed and opened by conversation id.
+    for (const conv of groupRows) {
+        const lastMsg = store.peekLastMessage(conv.id) ?? null;
+        const others = conv.participantIds.filter((id) => id !== userId);
+        let title = conv.name?.trim() ?? "";
+        if (!title) {
+            const names = others
+                .slice(0, 3)
+                .map((id) => inboxUsers.get(id)?.firstName)
+                .filter((n) => Boolean(n));
+            const extra = others.length - names.length;
+            title = names.length ? names.join(", ") + (extra > 0 ? ` +${extra}` : "") : "Group chat";
+        }
+        summaries.push({
+            planId: "",
+            planTitle: title,
+            hostEmoji: "👥",
+            planDate: conv.createdAt.slice(0, 10),
+            conversationId: conv.id,
+            lastMessageAt: lastMsg ? conv.lastMessageAt : null,
+            lastMessagePreview: lastMsg ? messagePreview(lastMsg) : null,
+            lastMessageSender: lastSenderName(lastMsg),
+            unreadCount: store.countHumanUnread(conv.id, userId),
+            participantCount: conv.participantIds.length,
+            myRole: conv.ownerId === userId ? "hosting" : "going",
+            networkGroup: true,
+            coverImage: null,
             pinned: pinRank.has(conv.id),
             muted: store.isConversationMuted(userId, conv.id),
         });
@@ -371,6 +588,8 @@ chatRouter.get("/plans/:planId/conversation", requireAuth, async (req, res) => {
             store.createSystemMessage(conv.id, `${joinerName} joined — say hi to the group. ${hostName} is here too.`);
         }
     }
+    store.markConversationRead(conv.id, userId);
+    store.markMessageNotificationsRead(userId, conv.id);
     const dto = await toConversationDto(conv, userId);
     res.json(withMessages ? { ...dto, messages: await inlineMessages(conv.id, userId, dto.hostId) } : dto);
 });
@@ -398,7 +617,7 @@ chatRouter.get("/conversations/:id/messages", requireAuth, async (req, res) => {
         store.markMessageNotificationsRead(userId, convId);
     }
     const hostId = conversationHostId(conv);
-    const raw = store.listMessagesForConversation(convId).filter((m) => {
+    let raw = store.listMessagesForConversation(convId).filter((m) => {
         if (since && m.createdAt <= since)
             return false;
         if (m.kind === "system")
@@ -413,8 +632,39 @@ chatRouter.get("/conversations/:id/messages", requireAuth, async (req, res) => {
             return false;
         return true;
     });
+    // Opening a long-lived group thread used to serialize every photo in the
+    // history before the composer could paint. Keep the recent window; poll
+    // with `since` still fills anything newer.
+    if (!since && raw.length > 200)
+        raw = raw.slice(-200);
     const messages = await Promise.all(raw.map((m) => toMessageDto(m, userId, hostId)));
     res.json(messages);
+});
+// GET /api/conversations/:id — conversation metadata (participants, name).
+// Drives the network group chat view. ?messages=1 inlines the thread.
+chatRouter.get("/conversations/:id", requireAuth, async (req, res) => {
+    const convId = String(req.params.id);
+    const userId = String(req.userId);
+    const conv = store.findConversationById(convId);
+    if (!conv) {
+        res.status(404).json({ error: "Conversation not found" });
+        return;
+    }
+    if (!canReadConversation(conv, userId)) {
+        res.status(403).json({ error: "Not a participant" });
+        return;
+    }
+    if ((conv.hiddenFromUserIds ?? []).includes(userId)) {
+        res.status(403).json({ error: "This chat isn't available yet." });
+        return;
+    }
+    const withMessages = String(req.query.messages ?? "") === "1";
+    if (withMessages) {
+        store.markConversationRead(convId, userId);
+        store.markMessageNotificationsRead(userId, convId);
+    }
+    const dto = await toConversationDto(conv, userId);
+    res.json(withMessages ? { ...dto, messages: await inlineMessages(convId, userId, dto.hostId) } : dto);
 });
 // POST /api/conversations/:id/messages { body?, imageUrl? }
 chatRouter.post("/conversations/:id/messages", requireAuth, async (req, res) => {
@@ -497,74 +747,10 @@ chatRouter.post("/conversations/:id/messages", requireAuth, async (req, res) => 
         }
     }
     const message = store.createMessage(convId, userId, storedBody, imageUrl, replyToId);
-    // Group chats ping every other participant. A network DM pings the other
-    // person, brings the thread back if they had left it, and stays quiet when
-    // they've muted this chat (emit checks mutedConversationIds). A held DM
-    // stays quiet until they accept the request to connect.
-    if (conv.type === "dm" && !conv.planId && !conv.communityId) {
-        const otherId = conv.participantIds.find((id) => id !== userId);
-        const stillHidden = !!otherId && (conv.hiddenFromUserIds ?? []).includes(otherId);
-        if (otherId && !stillHidden && !store.isBlockedEitherWay(userId, otherId)) {
-            if (store.hasLeftConversation(otherId, convId)) {
-                store.setConversationLeft(otherId, convId, false);
-            }
-            const sender = await findUserById(userId);
-            const senderName = sender?.firstName || "Someone";
-            const other = await findUserById(otherId);
-            const tagged = other ? mentionedUserIds(storedBody, [other]).has(otherId) : false;
-            await emit({
-                userId: otherId,
-                kind: "newGroupChatMessage",
-                body: tagged ? `${senderName} mentioned you` : `${senderName}: ${messagePreview(message)}`,
-                conversationId: convId,
-                profileUserId: userId,
-                dedupKey: tagged
-                    ? `mention:${message.id}:${otherId}`
-                    : `newDirectMessage:${message.id}:${otherId}`,
-            });
-        }
-    }
-    else if (conv.type === "group") {
-        const sender = await findUserById(userId);
-        const senderName = sender?.firstName || "Someone";
-        const plan = store.findPlanById(conv.planId);
-        const community = conv.communityId ? store.findCommunityById(conv.communityId) : undefined;
-        const place = community?.name ?? plan?.title ?? "your plan";
-        const participants = storedBody.includes("@")
-            ? [...(await findUsersByIds(conv.participantIds)).values()]
-            : [];
-        const mentioned = mentionedUserIds(storedBody, participants);
-        // Dedup per (conversation, recipient) — one "new message" until the user
-        // reads. A tagged person gets a mention instead of the generic ping.
-        // Plan threads only ping people actually on the plan. participantIds still
-        // holds people who only opened the plan.
-        const recipients = conv.planId
-            ? [...(planChatMemberIds(conv.planId) ?? [])]
-            : conv.participantIds;
-        for (const recipientId of recipients) {
-            if (recipientId === userId)
-                continue;
-            if (store.hasLeftConversation(recipientId, conv.id))
-                continue;
-            if (store.isBlockedEitherWay(userId, recipientId))
-                continue;
-            const tagged = mentioned.has(recipientId);
-            await emit({
-                userId: recipientId,
-                kind: "newGroupChatMessage",
-                body: tagged
-                    ? `${senderName} mentioned you in "${place}"`
-                    : `${senderName} in "${place}": ${messagePreview(message)}`,
-                planId: conv.planId,
-                communityId: conv.communityId ?? undefined,
-                conversationId: convId,
-                dedupKey: tagged
-                    ? `mention:${message.id}:${recipientId}`
-                    : `newGroupChatMessage:${message.id}:${recipientId}`,
-            });
-        }
-    }
     res.status(201).json(await toMessageDto(message, userId));
+    void notifyNewChatMessage(conv, userId, message, storedBody).catch((err) => {
+        console.error("[chat] notify failed", err instanceof Error ? err.message : err);
+    });
 });
 // POST /api/conversations/:id/polls { question, options: string[] }
 // Any participant can post a poll. The question doubles as the message body so
@@ -606,52 +792,11 @@ chatRouter.post("/conversations/:id/polls", requireAuth, async (req, res) => {
         return;
     }
     const message = store.createPollMessage(convId, userId, question, options);
-    if (conv.type === "dm" && !conv.planId && !conv.communityId) {
-        const otherId = conv.participantIds.find((id) => id !== userId);
-        const stillHidden = !!otherId && (conv.hiddenFromUserIds ?? []).includes(otherId);
-        if (otherId && !stillHidden && !store.isBlockedEitherWay(userId, otherId)) {
-            if (store.hasLeftConversation(otherId, convId)) {
-                store.setConversationLeft(otherId, convId, false);
-            }
-            const sender = await findUserById(userId);
-            const senderName = sender?.firstName || "Someone";
-            await emit({
-                userId: otherId,
-                kind: "newGroupChatMessage",
-                body: `${senderName}: ${truncate(question, 70)}`,
-                conversationId: convId,
-                profileUserId: userId,
-                dedupKey: `newDirectMessage:${message.id}:${otherId}`,
-            });
-        }
-    }
-    else if (conv.type === "group") {
-        const sender = await findUserById(userId);
-        const senderName = sender?.firstName || "Someone";
-        const plan = store.findPlanById(conv.planId);
-        const planTitle = plan?.title ?? "your plan";
-        const recipients = conv.planId
-            ? [...(planChatMemberIds(conv.planId) ?? [])]
-            : conv.participantIds;
-        for (const recipientId of recipients) {
-            if (recipientId === userId)
-                continue;
-            if (store.hasLeftConversation(recipientId, conv.id))
-                continue;
-            if (store.isBlockedEitherWay(userId, recipientId))
-                continue;
-            await emit({
-                userId: recipientId,
-                kind: "newGroupChatMessage",
-                body: `${senderName} posted a poll in "${planTitle}": ${truncate(question, 70)}`,
-                planId: conv.planId,
-                conversationId: convId,
-                dedupKey: `newGroupChatMessage:${message.id}:${recipientId}`,
-            });
-        }
-    }
     const hostId = conversationHostId(conv);
     res.status(201).json(await toMessageDto(message, userId, hostId));
+    void notifyNewPollMessage(conv, userId, message, question).catch((err) => {
+        console.error("[chat] poll notify failed", err instanceof Error ? err.message : err);
+    });
 });
 // POST /api/conversations/:id/messages/:msgId/vote { optionId }
 chatRouter.post("/conversations/:id/messages/:msgId/vote", requireAuth, async (req, res) => {
@@ -971,7 +1116,14 @@ function conversationHostId(conv) {
     if (conv.communityId) {
         return store.findCommunityById(conv.communityId)?.organizerId ?? "";
     }
+    // Network group chat (no plan, no community): the creator is the host.
+    if (conv.type === "group" && !conv.planId)
+        return conv.ownerId ?? "";
     return store.findPlanById(conv.planId)?.creatorId ?? "";
+}
+/** True for a group thread that isn't anchored to a plan or community. */
+function isNetworkGroup(conv) {
+    return conv.type === "group" && !conv.planId && !conv.communityId;
 }
 async function dmHoldFields(conv, viewerId) {
     if (conv.type !== "dm" || conv.planId || conv.communityId)
@@ -999,6 +1151,7 @@ async function toConversationDto(conv, _viewerId) {
         id: conv.id,
         planId: conv.planId,
         type: conv.type,
+        ...(isNetworkGroup(conv) ? { networkGroup: true, name: conv.name ?? "" } : {}),
         participants: conv.participantIds.map((id) => {
             const u = users.get(id);
             return u
@@ -1049,7 +1202,7 @@ async function toMessageDto(m, viewerId = "", hostId = "") {
         body: m.body,
         createdAt: m.createdAt,
         reactions: m.reactions ?? {},
-        ...(m.imageUrl ? { imageUrl: m.imageUrl } : {}),
+        ...(m.imageUrl ? { imageUrl: toImageUrl(m.imageUrl) } : {}),
         ...(replyTo ? { replyTo } : {}),
     };
 }
