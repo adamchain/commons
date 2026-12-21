@@ -232,38 +232,23 @@ export async function hydrateImagesFromMongo(): Promise<void> {
   const started = Date.now();
   console.log("[hydrate] loading images…");
 
-  // All four image passes run in parallel — users, plans, community covers, post
-  // images are independent so there is no reason to sequence them.
-  const userIds = store.listUsers().map((u) => u.id);
-  const planIds = store.listPlans().map((p) => p.id);
-  const communityIds = store.listCommunities().map((c) => c.id);
-  const postIds = store.listCommunityPostsForHydrate().map((p) => p.id);
-
+  // Single unbatched queries with no maxTimeMS — same approach as the original
+  // hydrate that worked before the slim/image split. The base64 payloads are
+  // large (~200MB) so these queries run long; no timeout lets them finish.
+  // All four run in parallel since they touch independent collections.
   await Promise.all([
-    loadBatches(
-      "user images",
-      userIds,
-      (batch) => UserModel.find({ id: { $in: batch } }).select("id avatarPhotoDataUrl profilePhotos").maxTimeMS(HYDRATE_MAX_MS).lean(),
-      (rows) => store.attachHydratedUserImages(rows),
-    ),
-    loadBatches(
-      "plan images",
-      planIds,
-      (batch) => PlanModel.find({ id: { $in: batch } }).select("id flyerDataUrl flyerAttachmentDataUrl").maxTimeMS(HYDRATE_MAX_MS).lean(),
-      (rows) => store.attachHydratedPlanImages(rows),
-    ),
-    loadBatches(
-      "community covers",
-      communityIds,
-      (batch) => CommunityModel.find({ id: { $in: batch } }).select("id coverImage").maxTimeMS(HYDRATE_MAX_MS).lean(),
-      (rows) => store.attachHydratedCommunityCovers(rows),
-    ),
-    loadBatches(
-      "community post images",
-      postIds,
-      (batch) => CommunityPostModel.find({ id: { $in: batch } }).select("id image").maxTimeMS(HYDRATE_MAX_MS).lean(),
-      (rows) => store.attachHydratedCommunityPostImages(rows),
-    ),
+    UserModel.find({}).select("id avatarPhotoDataUrl profilePhotos").lean()
+      .then((rows) => { store.attachHydratedUserImages(rows); console.log(`[hydrate] user images attached ${rows.length}`); })
+      .catch((err) => console.error("[hydrate] user images failed", err)),
+    PlanModel.find({}).select("id flyerDataUrl flyerAttachmentDataUrl").lean()
+      .then((rows) => { store.attachHydratedPlanImages(rows); console.log(`[hydrate] plan images attached ${rows.length}`); })
+      .catch((err) => console.error("[hydrate] plan images failed", err)),
+    CommunityModel.find({}).select("id coverImage").lean()
+      .then((rows) => { store.attachHydratedCommunityCovers(rows); console.log(`[hydrate] community covers attached ${rows.length}`); })
+      .catch((err) => console.error("[hydrate] community covers failed", err)),
+    CommunityPostModel.find({}).select("id image").lean()
+      .then((rows) => { store.attachHydratedCommunityPostImages(rows); console.log(`[hydrate] community post images attached ${rows.length}`); })
+      .catch((err) => console.error("[hydrate] community post images failed", err)),
   ]);
 
   console.log(`[hydrate] images loaded in ${Date.now() - started}ms`);
