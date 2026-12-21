@@ -14,7 +14,7 @@ import { store } from "./store.js";
 const HYDRATE_MESSAGE_LIMIT = Math.min(50_000, Math.max(5_000, Number(process.env.HYDRATE_MESSAGE_LIMIT ?? 20_000) || 20_000));
 const HYDRATE_MAX_MS = 45_000;
 const HYDRATE_QUERY_MS = 60_000;
-const IMAGE_BATCH = 25;
+const IMAGE_BATCH = 200;
 function withTimeout(label, ms, promise) {
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -155,26 +155,18 @@ export async function hydrateImagesFromMongo() {
         return;
     const started = Date.now();
     console.log("[hydrate] loading images…");
+    // All four image passes run in parallel — users, plans, community covers, post
+    // images are independent so there is no reason to sequence them.
     const userIds = store.listUsers().map((u) => u.id);
-    await loadBatches("user images", userIds, (batch) => UserModel.find({ id: { $in: batch } })
-        .select("id avatarPhotoDataUrl profilePhotos")
-        .maxTimeMS(HYDRATE_MAX_MS)
-        .lean(), (rows) => store.attachHydratedUserImages(rows));
     const planIds = store.listPlans().map((p) => p.id);
-    await loadBatches("plan images", planIds, (batch) => PlanModel.find({ id: { $in: batch } })
-        .select("id flyerDataUrl flyerAttachmentDataUrl")
-        .maxTimeMS(HYDRATE_MAX_MS)
-        .lean(), (rows) => store.attachHydratedPlanImages(rows));
     const communityIds = store.listCommunities().map((c) => c.id);
-    await loadBatches("community covers", communityIds, (batch) => CommunityModel.find({ id: { $in: batch } })
-        .select("id coverImage")
-        .maxTimeMS(HYDRATE_MAX_MS)
-        .lean(), (rows) => store.attachHydratedCommunityCovers(rows));
     const postIds = store.listCommunityPostsForHydrate().map((p) => p.id);
-    await loadBatches("community post images", postIds, (batch) => CommunityPostModel.find({ id: { $in: batch } })
-        .select("id image")
-        .maxTimeMS(HYDRATE_MAX_MS)
-        .lean(), (rows) => store.attachHydratedCommunityPostImages(rows));
+    await Promise.all([
+        loadBatches("user images", userIds, (batch) => UserModel.find({ id: { $in: batch } }).select("id avatarPhotoDataUrl profilePhotos").maxTimeMS(HYDRATE_MAX_MS).lean(), (rows) => store.attachHydratedUserImages(rows)),
+        loadBatches("plan images", planIds, (batch) => PlanModel.find({ id: { $in: batch } }).select("id flyerDataUrl flyerAttachmentDataUrl").maxTimeMS(HYDRATE_MAX_MS).lean(), (rows) => store.attachHydratedPlanImages(rows)),
+        loadBatches("community covers", communityIds, (batch) => CommunityModel.find({ id: { $in: batch } }).select("id coverImage").maxTimeMS(HYDRATE_MAX_MS).lean(), (rows) => store.attachHydratedCommunityCovers(rows)),
+        loadBatches("community post images", postIds, (batch) => CommunityPostModel.find({ id: { $in: batch } }).select("id image").maxTimeMS(HYDRATE_MAX_MS).lean(), (rows) => store.attachHydratedCommunityPostImages(rows)),
+    ]);
     console.log(`[hydrate] images loaded in ${Date.now() - started}ms`);
 }
 /**
