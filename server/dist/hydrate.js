@@ -38,8 +38,8 @@ async function timedFind(label, run) {
         return rows;
     }
     catch (err) {
-        console.error(`[hydrate] ${label} failed in ${Date.now() - started}ms — continuing with empty`, err);
-        return [];
+        console.error(`[hydrate] ${label} failed in ${Date.now() - started}ms`, err);
+        throw err;
     }
 }
 export async function hydrateSnapshotFromMongo() {
@@ -78,7 +78,7 @@ export async function hydrateSnapshotFromMongo() {
         const relationships = await timedFind("relationships", () => RelationshipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
         const inviteCodes = await timedFind("inviteCodes", () => InviteCodeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
         const cardImages = await timedFind("cardImages", () => CardImageModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const communities = await timedFind("communities", () => CommunityModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
+        const communities = await timedFind("communities", () => CommunityModel.find({}).select("-coverImage").maxTimeMS(HYDRATE_MAX_MS).lean());
         const communityMembers = await timedFind("communityMembers", () => CommunityMemberModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
         const communityPosts = await timedFind("communityPosts", () => CommunityPostModel.find({}).select("-image").maxTimeMS(HYDRATE_MAX_MS).lean());
         const communityPostLikes = await timedFind("communityPostLikes", () => CommunityPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
@@ -90,6 +90,10 @@ export async function hydrateSnapshotFromMongo() {
         const forumPostLikes = await timedFind("forumPostLikes", () => ForumPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
         const reports = await timedFind("reports", () => ReportModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
         const helpTickets = await timedFind("helpTickets", () => HelpTicketModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
+        if (process.env.NODE_ENV === "production" &&
+            (users.length === 0 || neighborhoods.length === 0 || plans.length === 0 || communities.length === 0)) {
+            throw new Error(`[hydrate] refusing empty core snapshot: ${users.length} users, ${neighborhoods.length} hoods, ${plans.length} plans, ${communities.length} communities`);
+        }
         // `reset` replaces the snapshot wholesale. We bypass mirror here — Mongo
         // already has the data; mirroring again would be a no-op writeback storm.
         store.resetLocalOnly({
@@ -166,6 +170,11 @@ export async function hydrateImagesFromMongo() {
         .select("id flyerDataUrl flyerAttachmentDataUrl")
         .maxTimeMS(HYDRATE_MAX_MS)
         .lean(), (rows) => store.attachHydratedPlanImages(rows));
+    const communityIds = store.listCommunities().map((c) => c.id);
+    await loadBatches("community covers", communityIds, (batch) => CommunityModel.find({ id: { $in: batch } })
+        .select("id coverImage")
+        .maxTimeMS(HYDRATE_MAX_MS)
+        .lean(), (rows) => store.attachHydratedCommunityCovers(rows));
     const postIds = store.listCommunityPostsForHydrate().map((p) => p.id);
     await loadBatches("community post images", postIds, (batch) => CommunityPostModel.find({ id: { $in: batch } })
         .select("id image")
