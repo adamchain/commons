@@ -76,7 +76,7 @@ export function TopBar() {
   if (hide) return null;
 
   return (
-    <header className="top-bar" aria-label="Top navigation">
+    <header className={`top-bar${pathname === "/" ? " top-bar--home" : ""}`} aria-label="Top navigation">
       <Link
         to="/"
         className="top-bar-brand"
@@ -122,7 +122,7 @@ export function TopBar() {
           </Link>
         )}
       </div>
-      <div className="top-bar-rule" aria-hidden="true" />
+      {pathname === "/" ? null : <div className="top-bar-rule" aria-hidden="true" />}
     </header>
   );
 }

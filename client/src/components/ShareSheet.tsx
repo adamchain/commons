@@ -10,11 +10,19 @@ import { formatPlanTime, formatStoryDate, formatVenueName, planHeadline } from "
 import { isNative } from "../lib/platform";
 import { InstagramStory } from "../lib/instagramStory";
 import { renderStoryCardPng } from "../lib/storyCard";
-import { IdeaCoverFallback } from "./CoverThumb";
 import wordmark from "../assets/wordmark.png";
 
 /** Card images use the public site. The API host is a Railway URL, and that
  *  host is what iMessage has been previewing. */
+function storyLinkLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host.replace(/^www\./, "")}${parsed.pathname}`;
+  } catch {
+    return url;
+  }
+}
+
 function sharePreviewOrigin(): string {
   const origin = getPublicWebOrigin();
   return origin.includes("oncommons.co") ? origin : API_BASE;
@@ -30,6 +38,7 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
   const [storyBackdrop, setStoryBackdrop] = useState<"cream" | "cover">("cream");
   const [storyBusy, setStoryBusy] = useState(false);
   const [storyError, setStoryError] = useState<string | null>(null);
+  const [storyPreview, setStoryPreview] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
 
@@ -120,12 +129,13 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
         when: storyWhen,
         place: storyPlace,
         logoSrc: wordmark,
-        linkLabel: "oncommons.co",
+        linkLabel: storyLinkLabel(withJoinChannel(url, "instagram")),
       });
       if (!isNative()) {
         setStoryError("Open this on your iPhone to post the card to Instagram.");
         return;
       }
+      await copyText(withJoinChannel(url, "instagram"));
       await InstagramStory.share({
         image,
         url: withJoinChannel(url, "instagram"),
@@ -191,37 +201,45 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
   const storyPlace = plan.isFlexibleLocation
     ? "Flexible"
     : formatVenueName(plan.location?.name) || "Flexible";
+  const storyLink = withJoinChannel(url, "instagram");
+
+  useEffect(() => {
+    if (!storyOpen) {
+      setStoryPreview(null);
+      return;
+    }
+    let active = true;
+    void renderStoryCardPng({
+      backdrop: storyBackdrop,
+      coverSrc: storyPhoto ? mediaSrc(storyPhoto) ?? storyPhoto : null,
+      kicker: isOwn ? "I'm hosting" : "I'm going",
+      title: planHeadline(plan.title),
+      when: storyWhen,
+      place: storyPlace,
+      logoSrc: wordmark,
+      linkLabel: storyLinkLabel(storyLink),
+    })
+      .then((image) => {
+        if (active) setStoryPreview(image);
+      })
+      .catch(() => {
+        if (active) setStoryPreview(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [storyOpen, storyBackdrop, storyPhoto, storyWhen, storyPlace, storyLink, isOwn, plan.title]);
 
   if (storyOpen) {
     return (
       <BottomSheet onClose={onClose} labelledBy="share-sheet-title">
         <div id="share-sheet-title" className="sheet-title">Instagram Story</div>
         <div className={`story-stage story-stage--${storyBackdrop}`}>
-          {storyBackdrop === "cover" && storyPhoto && (
-            <>
-              <img className="story-stage-bg" src={mediaSrc(storyPhoto) ?? storyPhoto} alt="" />
-              <span className="story-stage-scrim" aria-hidden="true" />
-            </>
+          {storyPreview ? (
+            <img className="story-export" src={storyPreview} alt="Story card" />
+          ) : (
+            <span className="story-export-wait">Drawing the card…</span>
           )}
-          <div className="story-sticker">
-            {storyPhoto ? (
-              <img className="story-sticker-cover" src={mediaSrc(storyPhoto) ?? storyPhoto} alt="" />
-            ) : (
-              <span className="story-sticker-cover story-sticker-cover--fallback">
-                <IdeaCoverFallback seed={plan.id} />
-              </span>
-            )}
-            <div className="story-sticker-body">
-              <p className="story-sticker-kicker">{isOwn ? "I'm hosting" : "I'm going"}</p>
-              <p className="story-sticker-title">{planHeadline(plan.title)}</p>
-              <p className="story-sticker-when">{storyWhen}</p>
-              <p className="story-sticker-place">{storyPlace}</p>
-              <div className="story-sticker-foot">
-                <img className="story-sticker-logo" src={wordmark} alt="Commons" />
-                <span>Come with me</span>
-              </div>
-            </div>
-          </div>
         </div>
         <div className="story-picks" role="group" aria-label="Story background">
           <button
@@ -239,7 +257,9 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
             Cover
           </button>
         </div>
-        <p className="share-preview-caption">Instagram opens with this card and the plan link.</p>
+        <p className="share-preview-caption">
+          Instagram opens with this card. It does not attach a tappable plan link, so the link is copied and printed on the card. Add it with Instagram’s link sticker.
+        </p>
         {storyError ? <p className="share-preview-caption">{storyError}</p> : null}
         <button type="button" className="share-primary-btn" disabled={storyBusy} onClick={() => void openInstagram()}>
           {storyBusy ? "Opening Instagram…" : "Open Instagram"}
@@ -451,7 +471,7 @@ export function CommunityShareSheet({
           />
         )}
         <div className="share-preview-caption">
-          {memberLabel} — updates as people join
+          {memberLabel}. Updates as people join
         </div>
       </div>
       {canNativeShare && (

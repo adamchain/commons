@@ -78,6 +78,26 @@ function drawContained(
   ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
 }
 
+function wrapLink(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  if (ctx.measureText(text).width <= maxWidth) return [text];
+  const slash = text.indexOf("/");
+  if (slash > 0 && slash < text.length - 1) {
+    const head = text.slice(0, slash);
+    const tail = text.slice(slash);
+    if (ctx.measureText(head).width <= maxWidth && ctx.measureText(tail).width <= maxWidth) {
+      return [head, tail];
+    }
+  }
+  return [fitLine(ctx, text, maxWidth)];
+}
+
+function fitLine(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let cut = text;
+  while (cut.length > 1 && ctx.measureText(`${cut}…`).width > maxWidth) cut = cut.slice(0, -1);
+  return `${cut}…`;
+}
+
 function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] {
   const words = text.split(/\s+/).filter(Boolean);
   const lines: string[] = [];
@@ -128,15 +148,33 @@ export async function renderStoryCardPng(input: StoryCardInput): Promise<string>
 
   const cardW = 820;
   const cardX = (W - cardW) / 2;
-  const coverH = cover ? 620 : 0;
-  const bodyTopPad = 36;
+  const bodyTopPad = 48;
   const titleLines = (() => {
     ctx.font = "750 52px Inter, system-ui, sans-serif";
     return wrapText(ctx, input.title, cardW - 80, 3);
   })();
-  const bodyH = bodyTopPad + 36 + titleLines.length * 60 + (input.when ? 48 : 0) + (input.place ? 44 : 0) + 88;
+  // Baselines below match the draws under the cover. The footer sits inside
+  // the card, with room under the logo and "Come with me".
+  const textH =
+    bodyTopPad +
+    56 +
+    titleLines.length * 60 +
+    (input.when ? 48 : 0) +
+    (input.place ? 44 : 0);
+  const footerH = 8 + 48 + 40;
+  const bodyH = textH + footerH;
+  // Instagram covers the top and bottom of a Story. Keep the whole card,
+  // including the logo and the link, inside that clear area.
+  const safeTop = 220;
+  const safeBottom = 280;
+  const pillGap = 28;
+  const pillH = 88;
+  const maxCardH = H - safeTop - safeBottom - pillGap - pillH;
+  let coverH = cover ? 560 : 0;
+  if (coverH + bodyH > maxCardH) coverH = Math.max(240, maxCardH - bodyH);
   const cardH = coverH + bodyH;
-  const cardY = Math.round((H - cardH - 120) / 2);
+  const stackH = cardH + pillGap + pillH;
+  const cardY = Math.round(safeTop + Math.max(0, (H - safeTop - safeBottom - stackH) / 2));
 
   ctx.save();
   ctx.shadowColor = "rgba(28, 20, 16, 0.18)";
@@ -170,22 +208,22 @@ export async function renderStoryCardPng(input: StoryCardInput): Promise<string>
   }
   if (input.when) {
     ctx.font = "600 34px Inter, system-ui, sans-serif";
-    ctx.fillText(input.when, cardX + 40, y);
+    ctx.fillText(fitLine(ctx, input.when, cardW - 80), cardX + 40, y);
     y += 48;
   }
   if (input.place) {
     ctx.fillStyle = MUTED;
     ctx.font = "500 32px Inter, system-ui, sans-serif";
-    ctx.fillText(input.place, cardX + 40, y);
+    ctx.fillText(fitLine(ctx, input.place, cardW - 80), cardX + 40, y);
     y += 44;
   }
-  y += 18;
+  y += 8;
   ctx.strokeStyle = "#efe6dc";
   ctx.beginPath();
   ctx.moveTo(cardX + 40, y);
   ctx.lineTo(cardX + cardW - 40, y);
   ctx.stroke();
-  y += 52;
+  y += 48;
   if (logo) {
     const logoH = 36;
     const logoW = (logo.width / logo.height) * logoH;
@@ -196,17 +234,24 @@ export async function renderStoryCardPng(input: StoryCardInput): Promise<string>
   const come = "Come with me";
   ctx.fillText(come, cardX + cardW - 40 - ctx.measureText(come).width, y);
 
-  const pill = input.linkLabel.toUpperCase();
-  ctx.font = "700 28px Inter, system-ui, sans-serif";
-  const pillW = Math.max(280, ctx.measureText(pill).width + 72);
-  const pillH = 72;
+  const pill = input.linkLabel;
+  const pillSize = 28;
+  ctx.font = `700 ${pillSize}px Inter, system-ui, sans-serif`;
+  const pillLines = wrapLink(ctx, pill, 820);
+  const pillW = Math.min(
+    960,
+    Math.max(320, ...pillLines.map((line) => ctx.measureText(line).width + 64)),
+  );
   const pillX = (W - pillW) / 2;
-  const pillY = cardY + cardH + 36;
+  const pillY = cardY + cardH + pillGap;
   roundRect(ctx, pillX, pillY, pillW, pillH, 36);
   ctx.fillStyle = "#fff";
   ctx.fill();
   ctx.fillStyle = INK;
-  ctx.fillText(pill, pillX + (pillW - ctx.measureText(pill).width) / 2, pillY + 46);
+  const lineStart = pillLines.length === 1 ? pillY + 54 : pillY + 36;
+  pillLines.forEach((line, index) => {
+    ctx.fillText(line, pillX + (pillW - ctx.measureText(line).width) / 2, lineStart + index * 32);
+  });
 
   return canvas.toDataURL("image/png");
 }

@@ -1954,6 +1954,7 @@ a.cmy-post-author-name {
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  border-radius: 18px;
 }
 .cmy-events .plan-card--compact.plan-card-link,
 .cmy-events .plan-card-flyer {

@@ -37,7 +37,12 @@ public class InstagramStoryPlugin: CAPPlugin, CAPBridgedPlugin {
             "com.instagram.sharedSticker.backgroundImage": data,
         ]
         if let link = call.getString("url"), !link.isEmpty {
+            // Instagram documents the background image only. These keys are
+            // what the Stories share intent has accepted for a link; Instagram
+            // may still ignore them and open the editor with the card alone.
             item["com.instagram.sharedSticker.contentURL"] = link
+            item["com.instagram.sharedSticker.linkURL"] = link
+            item["com.instagram.sharedSticker.linkText"] = "View plan"
         }
         UIPasteboard.general.setItems(
             [item],

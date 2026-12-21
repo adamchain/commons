@@ -480,7 +480,7 @@ export function FeedPage() {
 
   if (!feedReady) {
     return (
-      <main className="app-shell app-shell--wide app-shell--with-nav app-shell--with-topbar">
+      <main className="app-shell app-shell--wide app-shell--with-nav app-shell--with-topbar feed-shell">
         <div className="feed-skeleton" aria-hidden="true">
           <div className="feed-skeleton-strip" />
           <div className="feed-skeleton-card" />
@@ -491,7 +491,7 @@ export function FeedPage() {
   }
 
   return (
-    <main className="app-shell app-shell--wide app-shell--with-nav app-shell--with-topbar">
+    <main className="app-shell app-shell--wide app-shell--with-nav app-shell--with-topbar feed-shell">
       <div
         ref={indicatorRef}
         className="feed-pull-indicator"
@@ -509,9 +509,8 @@ export function FeedPage() {
           onSelectDay={setSelectedDayIso}
         />
 
-        <div className="feed-divider" />
-
         <div className="feed-scope">
+          <div className="feed-when-wrap">
           <div className="feed-when" role="tablist" aria-label="Plans">
             {WHEN_PILLS.map((pill) => (
               <button
@@ -525,6 +524,7 @@ export function FeedPage() {
                 {pill.label}
               </button>
             ))}
+          </div>
           </div>
           <button
             type="button"
