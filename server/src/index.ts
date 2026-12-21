@@ -334,6 +334,7 @@ async function finishBoot(): Promise<void> {
   let hydrated = await hydrateSnapshotFromMongo();
   for (let attempt = 2; !hydrated && attempt <= 3; attempt += 1) {
     console.log(`[boot] hydrate retry ${attempt}/3…`);
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
     hydrated = await hydrateSnapshotFromMongo();
   }
   if (!hydrated) {
