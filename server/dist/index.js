@@ -343,10 +343,9 @@ async function finishBoot() {
     await seedIfEmpty();
     startNudgeSchedulers({ deferMs: isProduction ? 60_000 : 0 });
     warmCoverCatalog();
-    bootReady = true;
-    console.log(`[boot] ready in ${Date.now() - started}ms`);
-    // Photos load after the API is serving. Slim hydrate already has the rest of
-    // the snapshot, and waiting on ~200MB of data URLs is what stalled boot.
+    // Load image bytes before opening the gate so users never see broken avatars
+    // or missing flyers. Targeted batch queries are fast (~5s) now that the slim
+    // pass removed the ~200MB image payload from the main hydrate.
     try {
         await hydrateImagesFromMongo();
         primeImages();
@@ -355,6 +354,8 @@ async function finishBoot() {
     catch (err) {
         console.error("[boot] image hydrate failed", err);
     }
+    bootReady = true;
+    console.log(`[boot] ready in ${Date.now() - started}ms`);
     // Category cleanup and happened-outcome restore write to Mongo. Run them
     // after the API is serving so a slow scan cannot keep boot from finishing.
     try {
