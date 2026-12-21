@@ -133,19 +133,24 @@ export async function hydrateSnapshotFromMongo() {
     }
 }
 async function loadBatches(label, ids, fetchBatch, apply) {
-    let loaded = 0;
-    for (let i = 0; i < ids.length; i += IMAGE_BATCH) {
-        const batch = ids.slice(i, i + IMAGE_BATCH);
+    const batches = [];
+    for (let i = 0; i < ids.length; i += IMAGE_BATCH)
+        batches.push(ids.slice(i, i + IMAGE_BATCH));
+    // Fetch all batches concurrently — each batch touches different IDs so the
+    // apply() callbacks are safe to run without locking.
+    const results = await Promise.all(batches.map(async (batch, idx) => {
         const started = Date.now();
         try {
-            const rows = await withTimeout(`${label} ${i + 1}-${i + batch.length}`, HYDRATE_QUERY_MS, fetchBatch(batch));
+            const rows = await withTimeout(`${label} ${idx + 1}/${batches.length}`, HYDRATE_QUERY_MS, fetchBatch(batch));
             apply(rows);
-            loaded += rows.length;
+            return rows.length;
         }
         catch (err) {
-            console.error(`[hydrate] ${label} batch ${i + 1}-${i + batch.length} failed in ${Date.now() - started}ms`, err);
+            console.error(`[hydrate] ${label} batch ${idx + 1}/${batches.length} failed in ${Date.now() - started}ms`, err);
+            return 0;
         }
-    }
+    }));
+    const loaded = results.reduce((a, b) => a + b, 0);
     console.log(`[hydrate] ${label} attached ${loaded}/${ids.length}`);
     return loaded;
 }
