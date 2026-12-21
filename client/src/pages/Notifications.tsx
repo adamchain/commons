@@ -41,14 +41,13 @@ import type { NotificationDTO, NotificationKind, PlanDTO } from "../types/shared
 /**
  * In-app notification feed. Backed by /api/notifications — server emits events
  * gated by each user's NotificationPrefs. Tap a row to deep-link to the
- * relevant plan or chat. Hitting this page marks everything read.
+ * relevant plan or chat. Unread rows stay unread until Mark all as read.
  */
 export function NotificationsPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [items, setItems] = useState<NotificationDTO[] | null>(null);
   const [tab, setTab] = useState<"activity" | "requests">("activity");
-  const [openedRequestUnread, setOpenedRequestUnread] = useState(false);
   // F.8 — the empty state reads differently once you're actually plugged
   // into a plan; find out before deciding which warm line to show.
   const [hasPlans, setHasPlans] = useState(false);
@@ -60,15 +59,7 @@ export function NotificationsPage() {
       try {
         const r = await api<{ notifications: NotificationDTO[] }>("/api/notifications");
         if (!alive) return;
-        const seenAt = new Date().toISOString();
-        setOpenedRequestUnread(
-          r.notifications.some((n) => n.readAt === null && REQUEST_KINDS.has(n.kind)),
-        );
-        setItems(r.notifications.map((n) => ({ ...n, readAt: n.readAt ?? seenAt })));
-        if (r.notifications.some((n) => n.readAt === null)) {
-          await api("/api/notifications/read", { method: "POST" });
-          window.dispatchEvent(new CustomEvent("commons:notifications-changed"));
-        }
+        setItems(r.notifications);
       } catch {
         if (alive) setItems([]);
       }
@@ -106,6 +97,8 @@ export function NotificationsPage() {
   const requests = sorted.filter((n) => REQUEST_KINDS.has(n.kind));
   const activity = sorted.filter((n) => !REQUEST_KINDS.has(n.kind));
   const visible = tab === "requests" ? requests : activity;
+  const unreadCount = sorted.filter((n) => n.readAt === null).length;
+  const requestUnread = requests.some((n) => n.readAt === null);
   const planById = useMemo(() => new Map(digestPlans.map((plan) => [plan.id, plan])), [digestPlans]);
   const happened = activity.filter((n) => n.kind === "didThisHappen" && n.planId);
   const catchUp = happened.length >= 2 ? happened : [];
@@ -123,12 +116,28 @@ export function NotificationsPage() {
       n.kind !== "planHandoff",
   );
 
-  function markAllRead() {
-    setOpenedRequestUnread(false);
-    setItems((prev) => prev?.map((n) => ({ ...n, readAt: n.readAt ?? new Date().toISOString() })) ?? prev);
-    void api("/api/notifications/read", { method: "POST" })
-      .then(() => window.dispatchEvent(new CustomEvent("commons:notifications-changed")))
-      .catch(() => undefined);
+  async function markAllRead() {
+    if (!items || items.every((n) => n.readAt !== null)) return;
+    const previous = items;
+    const seenAt = new Date().toISOString();
+    setItems(items.map((n) => ({ ...n, readAt: n.readAt ?? seenAt })));
+    try {
+      await api("/api/notifications/read", { method: "POST" });
+      window.dispatchEvent(new CustomEvent("commons:notifications-changed"));
+    } catch {
+      setItems(previous);
+    }
+  }
+
+  async function clearAll() {
+    const previous = items;
+    setItems([]);
+    try {
+      await api("/api/notifications/clear", { method: "POST" });
+      window.dispatchEvent(new CustomEvent("commons:notifications-changed"));
+    } catch {
+      setItems(previous);
+    }
   }
 
   function dismiss(id: string) {
@@ -184,11 +193,6 @@ export function NotificationsPage() {
         </header>
         <div className="notif-title-row">
           <h1 className="notif-page-title">Notifications</h1>
-          {sorted.length > 0 && (
-            <button type="button" className="notif-toolbar-link" onClick={markAllRead}>
-              Mark all read
-            </button>
-          )}
         </div>
       </div>
 
@@ -211,8 +215,33 @@ export function NotificationsPage() {
             onClick={() => setTab("requests")}
           >
             Requests
-            {openedRequestUnread && <span className="notif-tab-dot" aria-label="Unread requests" />}
+            {requestUnread && <span className="notif-tab-dot" aria-label="Unread requests" />}
           </button>
+        </div>
+      )}
+
+      {sorted.length > 0 && (
+        <div className="notif-toolbar">
+          <span className="notif-toolbar-count">
+            {unreadCount > 0 ? `${unreadCount} unread` : "All read"}
+          </span>
+          <div className="notif-toolbar-actions">
+            <button
+              type="button"
+              className="notif-toolbar-link"
+              disabled={unreadCount === 0}
+              onClick={() => void markAllRead()}
+            >
+              Mark all as read
+            </button>
+            <button
+              type="button"
+              className="notif-toolbar-link notif-toolbar-link--accent"
+              onClick={() => void clearAll()}
+            >
+              Clear all
+            </button>
+          </div>
         </div>
       )}
 
