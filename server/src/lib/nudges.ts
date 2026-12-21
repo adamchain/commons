@@ -568,7 +568,7 @@ export async function runLookingForRecoveryNudges(): Promise<void> {
   }
 }
 
-export function startNudgeSchedulers(): void {
+export function startNudgeSchedulers(opts?: { deferMs?: number }): void {
   const tick = () => {
     void runPlanReminders().catch((e) => console.error(e));
     void runPlanTomorrowReminders().catch((e) => console.error(e));
@@ -585,5 +585,11 @@ export function startNudgeSchedulers(): void {
     // and Mongo rejected the extra notification row.
   };
   setInterval(tick, 5 * 60 * 1000);
-  void tick();
+  const deferMs = opts?.deferMs ?? 0;
+  if (deferMs > 0) {
+    const timer = setTimeout(() => void tick(), deferMs);
+    timer.unref?.();
+  } else {
+    void tick();
+  }
 }

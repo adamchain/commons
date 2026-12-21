@@ -35,12 +35,20 @@ import { RelationshipModel } from "./models/Relationship.js";
 import { UserModel } from "./models/User.js";
 import { store } from "./store.js";
 
+/** Cap huge chat history so cold starts don't load the whole messages collection into RAM. */
+const HYDRATE_MESSAGE_LIMIT = Math.min(
+  50_000,
+  Math.max(5_000, Number(process.env.HYDRATE_MESSAGE_LIMIT ?? 20_000) || 20_000),
+);
+const HYDRATE_MAX_MS = 120_000;
+
 export async function hydrateSnapshotFromMongo(): Promise<void> {
   if (!isMongoConnected()) {
     console.log("[hydrate] Mongo not connected — skipping (snapshot stays as-is from data.json).");
     return;
   }
   try {
+    const started = Date.now();
     const [
       users,
       neighborhoods,
@@ -70,33 +78,37 @@ export async function hydrateSnapshotFromMongo(): Promise<void> {
       reports,
       helpTickets,
     ] = await Promise.all([
-      UserModel.find({}).lean(),
-      NeighborhoodModel.find({}).lean(),
-      PlanModel.find({}).lean(),
-      ParticipationModel.find({}).lean(),
-      ConversationModel.find({}).lean(),
-      MessageModel.find({}).lean(),
-      PlanSuggestionModel.find({}).lean(),
-      FeedbackModel.find({}).lean(),
-      DeclineModel.find({}).lean(),
-      DropoutModel.find({}).lean(),
-      LogModel.find({}).sort({ createdAt: -1 }).limit(500).lean(),
-      NotificationModel.find({}).sort({ createdAt: -1 }).limit(2000).lean(),
-      RelationshipModel.find({}).lean(),
-      InviteCodeModel.find({}).lean(),
-      CardImageModel.find({}).lean(),
-      CommunityModel.find({}).lean(),
-      CommunityMemberModel.find({}).lean(),
-      CommunityPostModel.find({}).lean(),
-      CommunityPostLikeModel.find({}).lean(),
-      DeviceModel.find({}).lean(),
-      InterestForumModel.find({}).lean(),
-      ForumMembershipModel.find({}).lean(),
-      ForumPostModel.find({}).lean(),
-      ForumReplyModel.find({}).lean(),
-      ForumPostLikeModel.find({}).lean(),
-      ReportModel.find({}).lean(),
-      HelpTicketModel.find({}).lean(),
+      UserModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      NeighborhoodModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      PlanModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ParticipationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ConversationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      MessageModel.find({})
+        .sort({ createdAt: -1 })
+        .limit(HYDRATE_MESSAGE_LIMIT)
+        .maxTimeMS(HYDRATE_MAX_MS)
+        .lean(),
+      PlanSuggestionModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      FeedbackModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      DeclineModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      DropoutModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      LogModel.find({}).sort({ createdAt: -1 }).limit(500).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      NotificationModel.find({}).sort({ createdAt: -1 }).limit(2000).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      RelationshipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      InviteCodeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      CardImageModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      CommunityModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      CommunityMemberModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      CommunityPostModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      CommunityPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      DeviceModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      InterestForumModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ForumMembershipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ForumPostModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ForumReplyModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ForumPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ReportModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      HelpTicketModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
     ]);
 
     // `reset` replaces the snapshot wholesale. We bypass mirror here — Mongo
@@ -140,8 +152,12 @@ export async function hydrateSnapshotFromMongo(): Promise<void> {
     const categoryMigrated = store.migrateCommunityCategories();
     const happenedRestored = await restoreHappenedOutcomes();
 
+    const msgNote =
+      messages.length >= HYDRATE_MESSAGE_LIMIT
+        ? ` (capped at ${HYDRATE_MESSAGE_LIMIT} most recent)`
+        : "";
     console.log(
-      `[hydrate] loaded from Mongo: ${users.length} users, ${neighborhoods.length} hoods, ${plans.length} plans, ${participations.length} rsvps, ${conversations.length} convos, ${messages.length} msgs, ${interestForums.length} forums, ${forumPosts.length} forumPosts` +
+      `[hydrate] loaded from Mongo in ${Date.now() - started}ms: ${users.length} users, ${neighborhoods.length} hoods, ${plans.length} plans, ${participations.length} rsvps, ${conversations.length} convos, ${messages.length} msgs${msgNote}, ${interestForums.length} forums, ${forumPosts.length} forumPosts` +
         (categoryMigrated ? `, migrated ${categoryMigrated} community categories` : "") +
         (happenedRestored ? `, restored ${happenedRestored} plan outcomes` : ""),
     );
@@ -159,6 +175,9 @@ export async function hydrateSnapshotFromMongo(): Promise<void> {
 async function restoreHappenedOutcomes(): Promise<number> {
   const rows = await LogModel.find({ event: "plan_happened_outcome" })
     .select({ payload: 1, createdAt: 1, _id: 0 })
+    .sort({ createdAt: -1 })
+    .limit(5_000)
+    .maxTimeMS(HYDRATE_MAX_MS)
     .lean();
   const latest = new Map<string, { outcome: "yes" | "no" | "rescheduled"; at: string }>();
   for (const row of rows) {

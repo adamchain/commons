@@ -107,8 +107,10 @@ app.use((req, _res, next) => {
   next();
 });
 
+let bootReady = false;
+
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true });
+  res.json({ ok: true, ready: bootReady });
 });
 
 app.use("/api/img", imagesRouter);
@@ -309,8 +311,9 @@ function primeImages(): void {
   );
 }
 
-async function bootstrap(): Promise<void> {
-  await connectMongo();
+async function finishBoot(): Promise<void> {
+  const started = Date.now();
+  console.log("[boot] hydrating snapshot from Mongo…");
   // Mongo is the source of truth. After connecting, pull everything into the
   // in-memory snapshot so sync reads in `store` see prod data on a cold
   // container start. If Mongo isn't connected (no MONGODB_URI), the snapshot
@@ -324,12 +327,25 @@ async function bootstrap(): Promise<void> {
   await ensureLaunchAccessCodes();
   linkGatherCommunity();
   await seedIfEmpty();
-  startNudgeSchedulers();
+  startNudgeSchedulers({ deferMs: isProduction ? 60_000 : 0 });
   warmCoverCatalog();
   primeImages();
+  bootReady = true;
+  console.log(`[boot] ready in ${Date.now() - started}ms`);
+}
 
-  app.listen(port, () => {
-    console.log(`Commons API listening on http://localhost:${port}`);
+async function bootstrap(): Promise<void> {
+  await connectMongo();
+
+  await new Promise<void>((resolve) => {
+    app.listen(port, () => {
+      console.log(`Commons API listening on http://localhost:${port}`);
+      resolve();
+    });
+  });
+
+  void finishBoot().catch((err) => {
+    console.error("[boot] post-listen setup failed", err);
   });
 }
 
