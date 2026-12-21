@@ -1058,6 +1058,14 @@ export const store = {
     }
   },
 
+  attachHydratedCommunityCovers(rows: Array<{ id: string; coverImage?: string | null }>): void {
+    for (const row of rows) {
+      const community = snapshot.communities.find((c) => c.id === row.id);
+      if (!community) continue;
+      if (typeof row.coverImage === "string") community.coverImage = row.coverImage;
+    }
+  },
+
   attachHydratedCommunityPostImages(rows: Array<{ id: string; image?: string | null }>): void {
     for (const row of rows) {
       const post = snapshot.communityPosts.find((p) => p.id === row.id);

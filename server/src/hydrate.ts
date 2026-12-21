@@ -70,8 +70,8 @@ async function timedFind<T>(label: string, run: () => Promise<T[]>): Promise<T[]
     console.log(`[hydrate] ${label} ${rows.length} in ${Date.now() - started}ms`);
     return rows;
   } catch (err) {
-    console.error(`[hydrate] ${label} failed in ${Date.now() - started}ms — continuing with empty`, err);
-    return [];
+    console.error(`[hydrate] ${label} failed in ${Date.now() - started}ms`, err);
+    throw err;
   }
 }
 
@@ -142,7 +142,7 @@ export async function hydrateSnapshotFromMongo(): Promise<boolean> {
       CardImageModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
     );
     const communities = await timedFind("communities", () =>
-      CommunityModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      CommunityModel.find({}).select("-coverImage").maxTimeMS(HYDRATE_MAX_MS).lean(),
     );
     const communityMembers = await timedFind("communityMembers", () =>
       CommunityMemberModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
@@ -177,6 +177,15 @@ export async function hydrateSnapshotFromMongo(): Promise<boolean> {
     const helpTickets = await timedFind("helpTickets", () =>
       HelpTicketModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
     );
+
+    if (
+      process.env.NODE_ENV === "production" &&
+      (users.length === 0 || neighborhoods.length === 0 || plans.length === 0 || communities.length === 0)
+    ) {
+      throw new Error(
+        `[hydrate] refusing empty core snapshot: ${users.length} users, ${neighborhoods.length} hoods, ${plans.length} plans, ${communities.length} communities`,
+      );
+    }
 
     // `reset` replaces the snapshot wholesale. We bypass mirror here — Mongo
     // already has the data; mirroring again would be a no-op writeback storm.
@@ -279,6 +288,18 @@ export async function hydrateImagesFromMongo(): Promise<void> {
         .maxTimeMS(HYDRATE_MAX_MS)
         .lean(),
     (rows) => store.attachHydratedPlanImages(rows),
+  );
+
+  const communityIds = store.listCommunities().map((c) => c.id);
+  await loadBatches(
+    "community covers",
+    communityIds,
+    (batch) =>
+      CommunityModel.find({ id: { $in: batch } })
+        .select("id coverImage")
+        .maxTimeMS(HYDRATE_MAX_MS)
+        .lean(),
+    (rows) => store.attachHydratedCommunityCovers(rows),
   );
 
   const postIds = store.listCommunityPostsForHydrate().map((p) => p.id);
