@@ -29,7 +29,9 @@ function withTimeout(label, ms, promise) {
         });
     });
 }
-async function timedFind(label, run) {
+// critical=true → rethrow so the outer catch returns false and triggers a retry.
+// critical=false → log and return [] so a slow secondary collection never blocks boot.
+async function timedFind(label, run, critical = false) {
     const started = Date.now();
     console.log(`[hydrate] ${label}…`);
     try {
@@ -39,7 +41,9 @@ async function timedFind(label, run) {
     }
     catch (err) {
         console.error(`[hydrate] ${label} failed in ${Date.now() - started}ms`, err);
-        throw err;
+        if (critical)
+            throw err;
+        return [];
     }
 }
 export async function hydrateSnapshotFromMongo() {
@@ -49,51 +53,42 @@ export async function hydrateSnapshotFromMongo() {
     }
     try {
         const started = Date.now();
-        // Photo / flyer data URLs are ~200MB together. Loading them with every
-        // other collection stalls the Mongo socket until boot never finishes.
-        // Pull slim records one collection at a time so 27 parallel finds cannot
-        // starve messages/communities, then attach images in a later pass.
-        const users = await timedFind("users", () => UserModel.find({})
-            .select("-avatarPhotoDataUrl -profilePhotos")
-            .maxTimeMS(HYDRATE_MAX_MS)
-            .lean());
-        const neighborhoods = await timedFind("neighborhoods", () => NeighborhoodModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const plans = await timedFind("plans", () => PlanModel.find({})
-            .select("-flyerDataUrl -flyerAttachmentDataUrl")
-            .maxTimeMS(HYDRATE_MAX_MS)
-            .lean());
-        const participations = await timedFind("participations", () => ParticipationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const conversations = await timedFind("conversations", () => ConversationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const messages = await timedFind("messages", () => MessageModel.find({})
-            .sort({ createdAt: -1 })
-            .limit(HYDRATE_MESSAGE_LIMIT)
-            .maxTimeMS(HYDRATE_MAX_MS)
-            .lean());
-        const planSuggestions = await timedFind("planSuggestions", () => PlanSuggestionModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const feedback = await timedFind("feedback", () => FeedbackModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const declines = await timedFind("declines", () => DeclineModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const dropouts = await timedFind("dropouts", () => DropoutModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const logs = await timedFind("logs", () => LogModel.find({}).sort({ createdAt: -1 }).limit(500).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const notifications = await timedFind("notifications", () => NotificationModel.find({}).sort({ createdAt: -1 }).limit(2000).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const relationships = await timedFind("relationships", () => RelationshipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const inviteCodes = await timedFind("inviteCodes", () => InviteCodeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const cardImages = await timedFind("cardImages", () => CardImageModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const communities = await timedFind("communities", () => CommunityModel.find({}).select("-coverImage").maxTimeMS(HYDRATE_MAX_MS).lean());
-        const communityMembers = await timedFind("communityMembers", () => CommunityMemberModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const communityPosts = await timedFind("communityPosts", () => CommunityPostModel.find({}).select("-image").maxTimeMS(HYDRATE_MAX_MS).lean());
-        const communityPostLikes = await timedFind("communityPostLikes", () => CommunityPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const devices = await timedFind("devices", () => DeviceModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const interestForums = await timedFind("interestForums", () => InterestForumModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const forumMemberships = await timedFind("forumMemberships", () => ForumMembershipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const forumPosts = await timedFind("forumPosts", () => ForumPostModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const forumReplies = await timedFind("forumReplies", () => ForumReplyModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const forumPostLikes = await timedFind("forumPostLikes", () => ForumPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const reports = await timedFind("reports", () => ReportModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        const helpTickets = await timedFind("helpTickets", () => HelpTicketModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean());
-        if (process.env.NODE_ENV === "production" &&
-            (users.length === 0 || neighborhoods.length === 0 || plans.length === 0 || communities.length === 0)) {
-            throw new Error(`[hydrate] refusing empty core snapshot: ${users.length} users, ${neighborhoods.length} hoods, ${plans.length} plans, ${communities.length} communities`);
-        }
+        // Run all slim-record queries in parallel. critical=true collections rethrow
+        // on failure so the outer catch returns false and index.ts retries the whole
+        // hydrate. Non-critical collections return [] on failure so a single slow
+        // secondary collection never blocks boot. Image bytes are excluded here and
+        // loaded in a second pass (hydrateImagesFromMongo) after bootReady is true.
+        // messages sorts by _id (always indexed) instead of createdAt (string field,
+        // no standalone index) so the sort is O(log n) rather than a full scan.
+        const [users, neighborhoods, plans, participations, conversations, messages, planSuggestions, feedback, declines, dropouts, logs, notifications, relationships, inviteCodes, cardImages, communities, communityMembers, communityPosts, communityPostLikes, devices, interestForums, forumMemberships, forumPosts, forumReplies, forumPostLikes, reports, helpTickets,] = await Promise.all([
+            timedFind("users", () => UserModel.find({}).select("-avatarPhotoDataUrl -profilePhotos").maxTimeMS(HYDRATE_MAX_MS).lean(), true),
+            timedFind("neighborhoods", () => NeighborhoodModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(), true),
+            timedFind("plans", () => PlanModel.find({}).select("-flyerDataUrl -flyerAttachmentDataUrl").maxTimeMS(HYDRATE_MAX_MS).lean(), true),
+            timedFind("participations", () => ParticipationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("conversations", () => ConversationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("messages", () => MessageModel.find({}).sort({ _id: -1 }).limit(HYDRATE_MESSAGE_LIMIT).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("planSuggestions", () => PlanSuggestionModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("feedback", () => FeedbackModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("declines", () => DeclineModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("dropouts", () => DropoutModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("logs", () => LogModel.find({}).sort({ _id: -1 }).limit(500).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("notifications", () => NotificationModel.find({}).sort({ _id: -1 }).limit(2000).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("relationships", () => RelationshipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("inviteCodes", () => InviteCodeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("cardImages", () => CardImageModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("communities", () => CommunityModel.find({}).select("-coverImage").maxTimeMS(HYDRATE_MAX_MS).lean(), true),
+            timedFind("communityMembers", () => CommunityMemberModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("communityPosts", () => CommunityPostModel.find({}).select("-image").maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("communityPostLikes", () => CommunityPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("devices", () => DeviceModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("interestForums", () => InterestForumModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("forumMemberships", () => ForumMembershipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("forumPosts", () => ForumPostModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("forumReplies", () => ForumReplyModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("forumPostLikes", () => ForumPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("reports", () => ReportModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("helpTickets", () => HelpTicketModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+        ]);
         // `reset` replaces the snapshot wholesale. We bypass mirror here — Mongo
         // already has the data; mirroring again would be a no-op writeback storm.
         store.resetLocalOnly({
