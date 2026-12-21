@@ -8,7 +8,6 @@ import { trackAppStoreClick } from "../lib/pixels";
 import "./NewLanding.css";
 
 const INSTAGRAM = "https://www.instagram.com/oncommons/";
-const APP_ID = "6785627674";
 
 const PLAN_BEATS = [
   "trying tennis for the first time",
@@ -78,7 +77,6 @@ export function NewLandingPage() {
   const [reduceMotion, setReduceMotion] = useState(false);
   const [planBeat, setPlanBeat] = useState(0);
   const [commBeat, setCommBeat] = useState(0);
-  const kind = deviceKind();
   const join = () => navigate("/onboarding");
 
   useEffect(() => {
@@ -88,15 +86,6 @@ export function NewLandingPage() {
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
   }, []);
-
-  useEffect(() => {
-    if (kind !== "ios") return;
-    const meta = document.createElement("meta");
-    meta.name = "apple-itunes-app";
-    meta.content = `app-id=${APP_ID}, app-argument=${window.location.href}`;
-    document.head.appendChild(meta);
-    return () => meta.remove();
-  }, [kind]);
 
   useEffect(() => {
     if (reduceMotion) return;

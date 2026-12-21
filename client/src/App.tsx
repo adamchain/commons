@@ -15,6 +15,7 @@ import { WebAppShell, webShellVisible, webShellHasRail } from "./components/WebA
 import { LoadingScreen } from "./components/LoadingScreen";
 import { appPathFromHref } from "./lib/appLinks";
 import { listenForDeepLinks } from "./lib/deepLinks";
+import { useSmartAppBanner } from "./lib/smartBanner";
 import { resetFeedFilters } from "./lib/feedFilters";
 import { needsOnboarding } from "./lib/onboarding";
 import { getCurrentCoords } from "./lib/geolocate";
@@ -327,6 +328,7 @@ export default function App() {
   usePushOpenNavigation();
   useDeepLinkNavigation();
   useInAppLinkNavigation();
+  useSmartAppBanner();
   useLocationRefresh();
   useFilterResetOnOpen();
   useAppUpdateNotice();

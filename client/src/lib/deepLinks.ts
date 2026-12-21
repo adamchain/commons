@@ -3,7 +3,7 @@ import { noteAppLanding } from "./attribution";
 import { isNative } from "./platform";
 
 /**
- * Turns a deep-link URL (universal link like `https://commons.app/plans/xyz?invite=ABC`,
+ * Turns a deep-link URL (universal link like `https://www.oncommons.co/plans/xyz?invite=ABC`,
  * or a custom scheme like `commons://plans/xyz?invite=ABC`) into an in-app
  * route react-router can navigate to. Returns null for URLs we can't parse.
  */

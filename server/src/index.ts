@@ -149,24 +149,40 @@ app.get("/api/app/pixels", (_req, res) => {
   });
 });
 
-// Universal links. A shared plan opens the installed app on that plan instead
-// of the public signup page. Must be application/json and must not redirect.
+// Universal links. A shared Commons URL opens the installed app instead of
+// Safari. Must be application/json and must not redirect. Apple's CDN fetches
+// this file; a 301 on the apex host is why a bare oncommons.co link can miss.
 const APPLE_APP_SITE_ASSOCIATION = {
   applinks: {
     apps: [],
     details: [
       {
         appID: "WU33P9WH4C.com.oncommons.mvp",
+        appIDs: ["WU33P9WH4C.com.oncommons.mvp"],
         paths: [
           "NOT /plans/*/og-image.png",
           "NOT /plans/*/calendar.ics",
+          "NOT /communities/*/og-image.png",
+          "NOT /og-image.png",
           "NOT /api/*",
           "NOT /admin",
           "NOT /admin/*",
-          "/plans/*",
-          "/communities/*",
-          "/c/*",
-          "/profile/*",
+          "NOT /assets/*",
+          "NOT /.well-known/*",
+          "*",
+        ],
+        components: [
+          { "/": "/plans/*/og-image.png", exclude: true },
+          { "/": "/plans/*/calendar.ics", exclude: true },
+          { "/": "/communities/*/og-image.png", exclude: true },
+          { "/": "/og-image.png", exclude: true },
+          { "/": "/api/*", exclude: true },
+          { "/": "/admin", exclude: true },
+          { "/": "/admin/*", exclude: true },
+          { "/": "/assets/*", exclude: true },
+          { "/": "/.well-known/*", exclude: true },
+          { "/": "/*" },
+          { "/": "/" },
         ],
       },
     ],
@@ -176,7 +192,7 @@ const APPLE_APP_SITE_ASSOCIATION = {
 function sendAppleAppSiteAssociation(_req: express.Request, res: express.Response): void {
   res.setHeader("Content-Type", "application/json");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.json(APPLE_APP_SITE_ASSOCIATION);
+  res.send(JSON.stringify(APPLE_APP_SITE_ASSOCIATION));
 }
 
 app.get("/.well-known/apple-app-site-association", sendAppleAppSiteAssociation);

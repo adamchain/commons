@@ -157,7 +157,7 @@ export function PublicCommunityPage() {
             <button type="button" className="public-event-open" onClick={() => openInCommons(`/c/${community.slug}${window.location.search}`)}>
               Open in COMMONS
             </button>
-            <p className="onboarding-fineprint">No app yet? We'll send you to the store.</p>
+            <p className="onboarding-fineprint">Links open the app when it's installed. No app yet? We'll send you to the store.</p>
           </div>
           )}
         </div>

@@ -16,10 +16,10 @@ import { LoadingScreen } from "../components/LoadingScreen";
 import { IdeaCoverFallback } from "../components/CoverThumb";
 import wordmark from "../assets/wordmark.png";
 
-// Public, unauthenticated landing for a shared plan link. This is what someone
-// who doesn't have the app sees when they tap a Commons event link. It shows the
-// real event (matching the social share card they clicked) and converts them:
-// number → onboarding → download the app.
+// Public, unauthenticated landing for a shared plan link. Someone with COMMONS
+// installed should open the app from the link itself. This page is the fallback
+// when the link opened Safari: show the event, offer Open in COMMONS, and
+// convert with number → onboarding → download the app.
 export function PublicEventPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
@@ -115,7 +115,7 @@ export function PublicEventPage() {
         <header className="public-event-top">
           <img className="public-event-wordmark" src={wordmark} alt="Commons" />
           <button type="button" className="public-event-app" onClick={() => openInCommons(`/plans/${plan.id}`)}>
-            Open in the app
+            Open in COMMONS
           </button>
         </header>
 
@@ -194,7 +194,7 @@ export function PublicEventPage() {
         )}
 
         <p className="public-event-foot">
-          COMMONS is a plans and communities app for women in Philly. Free on iPhone and web.
+          Links open the app when it's installed. COMMONS is a plans and communities app for women in Philly. Free on iPhone and web.
         </p>
       </div>
     </div>
