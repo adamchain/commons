@@ -5,7 +5,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
 import { connectMongo } from "./lib/db.js";
-import { hydrateSnapshotFromMongo } from "./hydrate.js";
+import { hydrateImagesFromMongo, hydrateSnapshotFromMongo, restoreHappenedOutcomes } from "./hydrate.js";
 import { warmAdminDashboardLogs } from "./lib/adminDashboard.js";
 import { warmCoverCatalog } from "./lib/coverCatalog.js";
 import { adminAuthRouter } from "./routes/adminAuth.js";
@@ -111,6 +111,19 @@ let bootReady = false;
 
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, ready: bootReady });
+});
+
+// Keep health and image bytes reachable while the snapshot loads. Every other
+// API waits so clients do not read an empty in-memory store, and so forum
+// routes cannot insert duplicate Mongo rows before hydrate finishes.
+app.use((req, res, next) => {
+  if (bootReady) return next();
+  if (req.path === "/api/health" || req.path.startsWith("/api/img")) return next();
+  if (req.path.startsWith("/api/")) {
+    res.status(503).json({ error: "Commons is starting", ready: false });
+    return;
+  }
+  next();
 });
 
 app.use("/api/img", imagesRouter);
@@ -318,20 +331,66 @@ async function finishBoot(): Promise<void> {
   // in-memory snapshot so sync reads in `store` see prod data on a cold
   // container start. If Mongo isn't connected (no MONGODB_URI), the snapshot
   // keeps whatever it loaded from data.json (local dev).
-  await hydrateSnapshotFromMongo();
+  let hydrated = await hydrateSnapshotFromMongo();
+  for (let attempt = 2; !hydrated && attempt <= 3; attempt += 1) {
+    console.log(`[boot] hydrate retry ${attempt}/3…`);
+    hydrated = await hydrateSnapshotFromMongo();
+  }
+  if (!hydrated) {
+    console.error("[boot] hydrate failed — retrying in the background; API stays in starting mode");
+    setTimeout(() => {
+      void finishBoot().catch((err) => {
+        console.error("[boot] post-listen setup failed", err);
+      });
+    }, 15_000).unref?.();
+    return;
+  }
+
+  console.log("[boot] warming admin dashboard logs");
   warmAdminDashboardLogs();
   removeCommunitySubAccounts();
   // Idempotent — fills any missing InterestTag forum rows after hydrate (or
   // when Mongo is offline and the snapshot came from data.json).
   store.ensureForumsForInterests();
-  await ensureLaunchAccessCodes();
+  console.log("[boot] ensuring launch access codes");
+  try {
+    await Promise.race([
+      ensureLaunchAccessCodes(),
+      new Promise((_, reject) => {
+        setTimeout(() => reject(new Error("access codes timed out after 20000ms")), 20_000);
+      }),
+    ]);
+  } catch (err) {
+    console.error("[boot] access codes skipped", err);
+  }
   linkGatherCommunity();
+  console.log("[boot] seeding if empty");
   await seedIfEmpty();
   startNudgeSchedulers({ deferMs: isProduction ? 60_000 : 0 });
   warmCoverCatalog();
-  primeImages();
   bootReady = true;
   console.log(`[boot] ready in ${Date.now() - started}ms`);
+
+  // Photos load after the API is serving. Slim hydrate already has the rest of
+  // the snapshot, and waiting on ~200MB of data URLs is what stalled boot.
+  try {
+    await hydrateImagesFromMongo();
+    primeImages();
+    console.log("[boot] images primed");
+  } catch (err) {
+    console.error("[boot] image hydrate failed", err);
+  }
+
+  // Category cleanup and happened-outcome restore write to Mongo. Run them
+  // after the API is serving so a slow scan cannot keep boot from finishing.
+  try {
+    const categoryMigrated = store.migrateCommunityCategories();
+    if (categoryMigrated) console.log(`[boot] migrated ${categoryMigrated} community categories`);
+    const happenedRestored = await restoreHappenedOutcomes();
+    if (happenedRestored) console.log(`[boot] restored ${happenedRestored} plan outcomes`);
+  } catch (err) {
+    console.error("[boot] post-ready maintenance failed", err);
+  }
 }
 
 async function bootstrap(): Promise<void> {

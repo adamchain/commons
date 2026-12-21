@@ -40,15 +40,51 @@ const HYDRATE_MESSAGE_LIMIT = Math.min(
   50_000,
   Math.max(5_000, Number(process.env.HYDRATE_MESSAGE_LIMIT ?? 20_000) || 20_000),
 );
-const HYDRATE_MAX_MS = 120_000;
+const HYDRATE_MAX_MS = 30_000;
+const HYDRATE_QUERY_MS = 45_000;
+const IMAGE_BATCH = 25;
 
-export async function hydrateSnapshotFromMongo(): Promise<void> {
+function withTimeout<T>(label: string, ms: number, promise: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function timedFind<T>(label: string, run: () => Promise<T[]>): Promise<T[]> {
+  const started = Date.now();
+  console.log(`[hydrate] ${label}…`);
+  try {
+    const rows = await withTimeout(label, HYDRATE_QUERY_MS, run());
+    console.log(`[hydrate] ${label} ${rows.length} in ${Date.now() - started}ms`);
+    return rows;
+  } catch (err) {
+    console.error(`[hydrate] ${label} failed in ${Date.now() - started}ms`, err);
+    throw err;
+  }
+}
+
+export async function hydrateSnapshotFromMongo(): Promise<boolean> {
   if (!isMongoConnected()) {
     console.log("[hydrate] Mongo not connected — skipping (snapshot stays as-is from data.json).");
-    return;
+    return true;
   }
   try {
     const started = Date.now();
+    // Photo / flyer data URLs are ~200MB together. Loading them in the same
+    // Promise.all as every other collection stalls the Mongo socket until boot
+    // never finishes. Pull the slim records first; images come in a later pass.
     const [
       users,
       neighborhoods,
@@ -78,37 +114,57 @@ export async function hydrateSnapshotFromMongo(): Promise<void> {
       reports,
       helpTickets,
     ] = await Promise.all([
-      UserModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      NeighborhoodModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      PlanModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      ParticipationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      ConversationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      MessageModel.find({})
-        .sort({ createdAt: -1 })
-        .limit(HYDRATE_MESSAGE_LIMIT)
-        .maxTimeMS(HYDRATE_MAX_MS)
-        .lean(),
-      PlanSuggestionModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      FeedbackModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      DeclineModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      DropoutModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      LogModel.find({}).sort({ createdAt: -1 }).limit(500).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      NotificationModel.find({}).sort({ createdAt: -1 }).limit(2000).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      RelationshipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      InviteCodeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      CardImageModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      CommunityModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      CommunityMemberModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      CommunityPostModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      CommunityPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      DeviceModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      InterestForumModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      ForumMembershipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      ForumPostModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      ForumReplyModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      ForumPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      ReportModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
-      HelpTicketModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      timedFind("users", () =>
+        UserModel.find({})
+          .select("-avatarPhotoDataUrl -profilePhotos")
+          .maxTimeMS(HYDRATE_MAX_MS)
+          .lean(),
+      ),
+      timedFind("neighborhoods", () => NeighborhoodModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("plans", () =>
+        PlanModel.find({})
+          .select("-flyerDataUrl -flyerAttachmentDataUrl")
+          .maxTimeMS(HYDRATE_MAX_MS)
+          .lean(),
+      ),
+      timedFind("participations", () => ParticipationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("conversations", () => ConversationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("messages", () =>
+        MessageModel.find({})
+          .sort({ createdAt: -1 })
+          .limit(HYDRATE_MESSAGE_LIMIT)
+          .maxTimeMS(HYDRATE_MAX_MS)
+          .lean(),
+      ),
+      timedFind("planSuggestions", () => PlanSuggestionModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("feedback", () => FeedbackModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("declines", () => DeclineModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("dropouts", () => DropoutModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("logs", () =>
+        LogModel.find({}).sort({ createdAt: -1 }).limit(500).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ),
+      timedFind("notifications", () =>
+        NotificationModel.find({}).sort({ createdAt: -1 }).limit(2000).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ),
+      timedFind("relationships", () => RelationshipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("inviteCodes", () => InviteCodeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("cardImages", () => CardImageModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("communities", () => CommunityModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("communityMembers", () => CommunityMemberModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("communityPosts", () =>
+        CommunityPostModel.find({}).select("-image").maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ),
+      timedFind("communityPostLikes", () =>
+        CommunityPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(),
+      ),
+      timedFind("devices", () => DeviceModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("interestForums", () => InterestForumModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("forumMemberships", () => ForumMembershipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("forumPosts", () => ForumPostModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("forumReplies", () => ForumReplyModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("forumPostLikes", () => ForumPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("reports", () => ReportModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
+      timedFind("helpTickets", () => HelpTicketModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
     ]);
 
     // `reset` replaces the snapshot wholesale. We bypass mirror here — Mongo
@@ -144,26 +200,89 @@ export async function hydrateSnapshotFromMongo(): Promise<void> {
       helpTickets,
     });
 
-    // Ensure one forum row per InterestTag even if Mongo was empty / partial.
-    store.ensureForumsForInterests();
-
-    // Unify legacy 8-option community categories with InterestTag *before*
-    // any other community writes (promote/update upserts must pass the new enum).
-    const categoryMigrated = store.migrateCommunityCategories();
-    const happenedRestored = await restoreHappenedOutcomes();
-
     const msgNote =
       messages.length >= HYDRATE_MESSAGE_LIMIT
         ? ` (capped at ${HYDRATE_MESSAGE_LIMIT} most recent)`
         : "";
     console.log(
-      `[hydrate] loaded from Mongo in ${Date.now() - started}ms: ${users.length} users, ${neighborhoods.length} hoods, ${plans.length} plans, ${participations.length} rsvps, ${conversations.length} convos, ${messages.length} msgs${msgNote}, ${interestForums.length} forums, ${forumPosts.length} forumPosts` +
-        (categoryMigrated ? `, migrated ${categoryMigrated} community categories` : "") +
-        (happenedRestored ? `, restored ${happenedRestored} plan outcomes` : ""),
+      `[hydrate] loaded from Mongo in ${Date.now() - started}ms: ${users.length} users, ${neighborhoods.length} hoods, ${plans.length} plans, ${participations.length} rsvps, ${conversations.length} convos, ${messages.length} msgs${msgNote}, ${interestForums.length} forums, ${forumPosts.length} forumPosts`,
     );
+    return true;
   } catch (err) {
-    console.error("[hydrate] failed to load from Mongo — running with stale snapshot", err);
+    console.error("[hydrate] failed to load from Mongo — snapshot left unchanged", err);
+    return false;
   }
+}
+
+async function loadBatches<T extends { id: string }>(
+  label: string,
+  ids: string[],
+  fetchBatch: (batch: string[]) => Promise<T[]>,
+  apply: (rows: T[]) => void,
+): Promise<number> {
+  let loaded = 0;
+  for (let i = 0; i < ids.length; i += IMAGE_BATCH) {
+    const batch = ids.slice(i, i + IMAGE_BATCH);
+    const started = Date.now();
+    try {
+      const rows = await withTimeout(
+        `${label} ${i + 1}-${i + batch.length}`,
+        HYDRATE_QUERY_MS,
+        fetchBatch(batch),
+      );
+      apply(rows);
+      loaded += rows.length;
+    } catch (err) {
+      console.error(`[hydrate] ${label} batch ${i + 1}-${i + batch.length} failed in ${Date.now() - started}ms`, err);
+    }
+  }
+  console.log(`[hydrate] ${label} attached ${loaded}/${ids.length}`);
+  return loaded;
+}
+
+/** Second pass: attach photo / flyer bytes after the slim snapshot is in memory. */
+export async function hydrateImagesFromMongo(): Promise<void> {
+  if (!isMongoConnected()) return;
+  const started = Date.now();
+  console.log("[hydrate] loading images…");
+
+  const userIds = store.listUsers().map((u) => u.id);
+  await loadBatches(
+    "user images",
+    userIds,
+    (batch) =>
+      UserModel.find({ id: { $in: batch } })
+        .select("id avatarPhotoDataUrl profilePhotos")
+        .maxTimeMS(HYDRATE_MAX_MS)
+        .lean(),
+    (rows) => store.attachHydratedUserImages(rows),
+  );
+
+  const planIds = store.listPlans().map((p) => p.id);
+  await loadBatches(
+    "plan images",
+    planIds,
+    (batch) =>
+      PlanModel.find({ id: { $in: batch } })
+        .select("id flyerDataUrl flyerAttachmentDataUrl")
+        .maxTimeMS(HYDRATE_MAX_MS)
+        .lean(),
+    (rows) => store.attachHydratedPlanImages(rows),
+  );
+
+  const postIds = store.listCommunityPostsForHydrate().map((p) => p.id);
+  await loadBatches(
+    "community post images",
+    postIds,
+    (batch) =>
+      CommunityPostModel.find({ id: { $in: batch } })
+        .select("id image")
+        .maxTimeMS(HYDRATE_MAX_MS)
+        .lean(),
+    (rows) => store.attachHydratedCommunityPostImages(rows),
+  );
+
+  console.log(`[hydrate] images loaded in ${Date.now() - started}ms`);
 }
 
 /**
@@ -172,7 +291,7 @@ export async function hydrateSnapshotFromMongo(): Promise<void> {
  * answer back onto the plan so the admin count keeps every plan, not just the
  * one answered since the last restart.
  */
-async function restoreHappenedOutcomes(): Promise<number> {
+export async function restoreHappenedOutcomes(): Promise<number> {
   const rows = await LogModel.find({ event: "plan_happened_outcome" })
     .select({ payload: 1, createdAt: 1, _id: 0 })
     .sort({ createdAt: -1 })

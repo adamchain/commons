@@ -7,7 +7,15 @@ export async function connectMongo(): Promise<void> {
     return;
   }
   try {
-    await mongoose.connect(uri);
+    await mongoose.connect(uri, {
+      maxPoolSize: 20,
+      serverSelectionTimeoutMS: 15_000,
+      socketTimeoutMS: 60_000,
+      // Production already has its indexes. Building them again on every boot
+      // stalls deploys and can lock collections while the API is trying to start.
+      autoIndex: false,
+      autoCreate: false,
+    });
     console.log("[db] MongoDB connected");
   } catch (err: unknown) {
     const code =

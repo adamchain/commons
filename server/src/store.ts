@@ -1033,6 +1033,43 @@ export const store = {
     rebuildIndexes();
   },
 
+  /** Attach photo bytes after slim hydrate. Memory only — Mongo already has them. */
+  attachHydratedUserImages(
+    rows: Array<{ id: string; avatarPhotoDataUrl?: string; profilePhotos?: string[] }>,
+  ): void {
+    for (const row of rows) {
+      const user = userIndex.get(row.id);
+      if (!user) continue;
+      if (typeof row.avatarPhotoDataUrl === "string") user.avatarPhotoDataUrl = row.avatarPhotoDataUrl;
+      if (Array.isArray(row.profilePhotos)) user.profilePhotos = row.profilePhotos;
+    }
+  },
+
+  attachHydratedPlanImages(
+    rows: Array<{ id: string; flyerDataUrl?: string; flyerAttachmentDataUrl?: string }>,
+  ): void {
+    for (const row of rows) {
+      const plan = snapshot.plans.find((p) => p.id === row.id);
+      if (!plan) continue;
+      if (typeof row.flyerDataUrl === "string") plan.flyerDataUrl = row.flyerDataUrl;
+      if (typeof row.flyerAttachmentDataUrl === "string") {
+        plan.flyerAttachmentDataUrl = row.flyerAttachmentDataUrl;
+      }
+    }
+  },
+
+  attachHydratedCommunityPostImages(rows: Array<{ id: string; image?: string | null }>): void {
+    for (const row of rows) {
+      const post = snapshot.communityPosts.find((p) => p.id === row.id);
+      if (!post) continue;
+      if (typeof row.image === "string") post.image = row.image;
+    }
+  },
+
+  listCommunityPostsForHydrate(): CommunityPostRecord[] {
+    return [...snapshot.communityPosts];
+  },
+
   /**
    * Idempotent neighborhood bootstrap. Called from the seed when the static
    * neighborhood list isn't yet present. Replaces only the neighborhoods
