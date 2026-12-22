@@ -18,6 +18,8 @@ import type { AdminDashboardView } from "../store.js";
 import { buildCoverCatalog, invalidateCoverCatalogCache } from "../lib/coverCatalog.js";
 import { limitPlanTitle, MAX_PLAN_DESCRIPTION_LEN } from "../lib/planTitle.js";
 import { calendarDayFromIso, calendarDayInPlanZone, weekdayHourInPlanZone, zonedTimestamp } from "../lib/planTime.js";
+import { CommunityModel, CommunityPostModel, PlanModel } from "../models/index.js";
+import { UserModel } from "../models/User.js";
 
 const adminRouter = Router();
 
@@ -1392,28 +1394,32 @@ adminRouter.post("/backfill-images", async (_req, res) => {
     console.log("[backfill] starting image migration to GCS…");
     let userAvatars = 0, userPhotos = 0, planFlyers = 0, communityCovers = 0, postImages = 0;
 
-    // Users: avatar + profile photos
-    const users = store.listUsers();
-    await runPool(users, async (u) => {
+    // Query MongoDB directly — the in-memory store was loaded via slim hydrate
+    // which excluded all image fields, so store.listUsers() etc. have no images.
+    const userDocs = await UserModel.find({}).select("_id avatarPhotoDataUrl profilePhotos").lean();
+    const withAvatar = (userDocs as any[]).filter((u) => u.avatarPhotoDataUrl);
+    console.log(`[backfill] user scan: ${userDocs.length} docs, ${withAvatar.length} with avatarPhotoDataUrl, sample="${String(withAvatar[0]?.avatarPhotoDataUrl ?? "").slice(0, 30)}"`);
+    await runPool(userDocs as any[], async (u) => {
+      const uid: string = u._id.toString();
       const patch: Parameters<typeof updateUser>[1] = {};
       if (typeof u.avatarPhotoDataUrl === "string" && u.avatarPhotoDataUrl.startsWith("data:image/")) {
         const url = await maybeUploadToGcs(u.avatarPhotoDataUrl, "avatars");
         if (url !== u.avatarPhotoDataUrl) { patch.avatarPhotoDataUrl = url; userAvatars++; }
       }
-      if (Array.isArray(u.profilePhotos) && u.profilePhotos.some((p) => p.startsWith("data:image/"))) {
+      if (Array.isArray(u.profilePhotos) && u.profilePhotos.some((p: string) => p.startsWith("data:image/"))) {
         const migrated = await Promise.all(
-          u.profilePhotos.map((p) => maybeUploadToGcs(p, "profile-photos")),
+          u.profilePhotos.map((p: string) => maybeUploadToGcs(p, "profile-photos")),
         );
         patch.profilePhotos = migrated;
-        userPhotos += migrated.filter((p, i) => p !== u.profilePhotos![i]).length;
+        userPhotos += migrated.filter((p: string, i: number) => p !== u.profilePhotos[i]).length;
       }
-      if (Object.keys(patch).length) await updateUser(u.id, patch);
+      if (Object.keys(patch).length) await updateUser(uid, patch);
     });
     console.log(`[backfill] users done — ${userAvatars} avatars, ${userPhotos} profile photos migrated`);
 
-    // Plans: flyer + attachment
-    const plans = store.listPlans();
-    await runPool(plans, async (p) => {
+    const planDocs = await PlanModel.find({}).select("_id flyerDataUrl flyerAttachmentDataUrl").lean();
+    await runPool(planDocs as any[], async (p) => {
+      const pid: string = p._id.toString();
       const patch: Record<string, string | undefined> = {};
       if (typeof p.flyerDataUrl === "string" && p.flyerDataUrl.startsWith("data:image/")) {
         const url = await maybeUploadToGcs(p.flyerDataUrl, "plan-flyers");
@@ -1423,30 +1429,28 @@ adminRouter.post("/backfill-images", async (_req, res) => {
         const url = await maybeUploadToGcs(p.flyerAttachmentDataUrl, "plan-flyers");
         if (url !== p.flyerAttachmentDataUrl) { patch.flyerAttachmentDataUrl = url; planFlyers++; }
       }
-      if (Object.keys(patch).length) store.updatePlan(p.id, patch);
+      if (Object.keys(patch).length) store.updatePlan(pid, patch);
     });
     console.log(`[backfill] plans done — ${planFlyers} flyer fields migrated`);
 
-    // Communities: cover image
-    const communities = store.listCommunities();
-    await runPool(communities, async (c) => {
+    const communityDocs = await CommunityModel.find({}).select("_id coverImage").lean();
+    await runPool(communityDocs as any[], async (c) => {
       if (typeof c.coverImage === "string" && c.coverImage.startsWith("data:image/")) {
         const url = await maybeUploadToGcs(c.coverImage, "community-covers");
         if (url !== c.coverImage) {
-          store.updateCommunity(c.id, { coverImage: url });
+          store.updateCommunity(c._id.toString(), { coverImage: url });
           communityCovers++;
         }
       }
     });
     console.log(`[backfill] communities done — ${communityCovers} covers migrated`);
 
-    // Community posts: image
-    const posts = store.listCommunityPostsForHydrate();
-    await runPool(posts, async (post) => {
+    const postDocs = await CommunityPostModel.find({}).select("_id image").lean();
+    await runPool(postDocs as any[], async (post) => {
       if (typeof post.image === "string" && post.image.startsWith("data:image/")) {
         const url = await maybeUploadToGcs(post.image, "community-posts");
         if (url !== post.image) {
-          store.updateCommunityPost(post.id, { image: url });
+          store.updateCommunityPost(post._id.toString(), { image: url });
           postImages++;
         }
       }
