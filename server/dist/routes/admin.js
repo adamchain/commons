@@ -1307,6 +1307,8 @@ adminRouter.post("/backfill-images", async (_req, res) => {
         // Query MongoDB directly — the in-memory store was loaded via slim hydrate
         // which excluded all image fields, so store.listUsers() etc. have no images.
         const userDocs = await UserModel.find({}).select("_id avatarPhotoDataUrl profilePhotos").lean();
+        const withAvatar = userDocs.filter((u) => u.avatarPhotoDataUrl);
+        console.log(`[backfill] user scan: ${userDocs.length} docs, ${withAvatar.length} with avatarPhotoDataUrl, sample="${String(withAvatar[0]?.avatarPhotoDataUrl ?? "").slice(0, 30)}"`);
         await runPool(userDocs, async (u) => {
             const uid = u._id.toString();
             const patch = {};
