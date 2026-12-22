@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { sessionVersionMatches, verifySessionToken } from "../lib/jwt.js";
 import { isAdminPhone } from "../lib/adminPhones.js";
-import { isGcsConfigured, listDefaultCatalog, parseDataUrl, uploadCoverImage } from "../lib/gcs.js";
+import { isGcsConfigured, listDefaultCatalog, maybeUploadToGcs, parseDataUrl, uploadCoverImage } from "../lib/gcs.js";
 import { HELP_TICKET_SECTION_LABELS, store } from "../store.js";
 import { emit } from "../lib/notify.js";
 import { listAllUsers, findUserById, findUsersByIds, deleteUser, updateUser } from "../userRepo.js";
@@ -1114,7 +1114,7 @@ adminRouter.post("/communities/founding", async (req, res) => {
         isFounding: true,
         creationStatus: "approved",
         reviewedBy: req.userId ?? "admin",
-        coverImage: typeof req.body?.coverImage === "string" ? req.body.coverImage.slice(0, 2048) : null,
+        coverImage: typeof req.body?.coverImage === "string" ? await maybeUploadToGcs(req.body.coverImage.slice(0, 2048), "community-covers") : null,
     });
     store.log("community_founding_created", { communityId: community.id, organizerId: organizer.id });
     res.status(201).json({ ok: true, community });
@@ -1277,5 +1277,98 @@ adminRouter.post("/help-tickets/:id/resolve", async (req, res) => {
         return;
     }
     res.json({ ok: true, ticket: helpTicketAdminDTO(ticket, await findUserById(ticket.userId)) });
+});
+// POST /api/admin/backfill-images — migrate all base64 image fields in the
+// in-memory store to GCS. Runs in the background; responds immediately with
+// a 202 and streams progress to logs. Safe to call multiple times — GCS URLs
+// pass through maybeUploadToGcs unchanged so already-migrated records are skipped.
+adminRouter.post("/backfill-images", async (_req, res) => {
+    if (!isGcsConfigured()) {
+        res.status(503).json({ error: "GCS is not configured — set GCS_BUCKET and credentials." });
+        return;
+    }
+    res.status(202).json({ ok: true, message: "Backfill started — watch server logs for progress." });
+    void (async () => {
+        const CONCURRENCY = 8;
+        async function runPool(items, fn) {
+            let next = 0;
+            const worker = async () => {
+                while (next < items.length) {
+                    const item = items[next++];
+                    await fn(item);
+                }
+            };
+            await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker()));
+        }
+        console.log("[backfill] starting image migration to GCS…");
+        let userAvatars = 0, userPhotos = 0, planFlyers = 0, communityCovers = 0, postImages = 0;
+        // Users: avatar + profile photos
+        const users = store.listUsers();
+        await runPool(users, async (u) => {
+            const patch = {};
+            if (typeof u.avatarPhotoDataUrl === "string" && u.avatarPhotoDataUrl.startsWith("data:image/")) {
+                const url = await maybeUploadToGcs(u.avatarPhotoDataUrl, "avatars");
+                if (url !== u.avatarPhotoDataUrl) {
+                    patch.avatarPhotoDataUrl = url;
+                    userAvatars++;
+                }
+            }
+            if (Array.isArray(u.profilePhotos) && u.profilePhotos.some((p) => p.startsWith("data:image/"))) {
+                const migrated = await Promise.all(u.profilePhotos.map((p) => maybeUploadToGcs(p, "profile-photos")));
+                patch.profilePhotos = migrated;
+                userPhotos += migrated.filter((p, i) => p !== u.profilePhotos[i]).length;
+            }
+            if (Object.keys(patch).length)
+                await updateUser(u.id, patch);
+        });
+        console.log(`[backfill] users done — ${userAvatars} avatars, ${userPhotos} profile photos migrated`);
+        // Plans: flyer + attachment
+        const plans = store.listPlans();
+        await runPool(plans, async (p) => {
+            const patch = {};
+            if (typeof p.flyerDataUrl === "string" && p.flyerDataUrl.startsWith("data:image/")) {
+                const url = await maybeUploadToGcs(p.flyerDataUrl, "plan-flyers");
+                if (url !== p.flyerDataUrl) {
+                    patch.flyerDataUrl = url;
+                    planFlyers++;
+                }
+            }
+            if (typeof p.flyerAttachmentDataUrl === "string" && p.flyerAttachmentDataUrl.startsWith("data:image/")) {
+                const url = await maybeUploadToGcs(p.flyerAttachmentDataUrl, "plan-flyers");
+                if (url !== p.flyerAttachmentDataUrl) {
+                    patch.flyerAttachmentDataUrl = url;
+                    planFlyers++;
+                }
+            }
+            if (Object.keys(patch).length)
+                store.updatePlan(p.id, patch);
+        });
+        console.log(`[backfill] plans done — ${planFlyers} flyer fields migrated`);
+        // Communities: cover image
+        const communities = store.listCommunities();
+        await runPool(communities, async (c) => {
+            if (typeof c.coverImage === "string" && c.coverImage.startsWith("data:image/")) {
+                const url = await maybeUploadToGcs(c.coverImage, "community-covers");
+                if (url !== c.coverImage) {
+                    store.updateCommunity(c.id, { coverImage: url });
+                    communityCovers++;
+                }
+            }
+        });
+        console.log(`[backfill] communities done — ${communityCovers} covers migrated`);
+        // Community posts: image
+        const posts = store.listCommunityPostsForHydrate();
+        await runPool(posts, async (post) => {
+            if (typeof post.image === "string" && post.image.startsWith("data:image/")) {
+                const url = await maybeUploadToGcs(post.image, "community-posts");
+                if (url !== post.image) {
+                    store.updateCommunityPost(post.id, { image: url });
+                    postImages++;
+                }
+            }
+        });
+        console.log(`[backfill] posts done — ${postImages} post images migrated`);
+        console.log(`[backfill] complete — ${userAvatars + userPhotos + planFlyers + communityCovers + postImages} total images migrated to GCS`);
+    })();
 });
 export { adminRouter };

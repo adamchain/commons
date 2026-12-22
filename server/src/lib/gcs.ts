@@ -131,6 +131,24 @@ export async function uploadCardImage(
   return publicUrl(bucketName, objectPath, downloadToken);
 }
 
+/**
+ * If GCS is configured and `value` is a base64 data URL, upload it and return
+ * the public GCS URL. Otherwise return `value` unchanged — passes through GCS
+ * URLs, proxy URLs, and plain strings so callers never need to guard.
+ * Falls back to the original data URL if the upload fails (dev resilience).
+ */
+export async function maybeUploadToGcs(value: string, folder: string): Promise<string> {
+  if (!isGcsConfigured() || !value.startsWith("data:image/")) return value;
+  const parsed = parseDataUrl(value);
+  if (!parsed) return value;
+  try {
+    return await uploadCardImage(parsed.buffer, parsed.contentType, folder);
+  } catch (err) {
+    console.error(`[gcs] upload to ${folder} failed — keeping base64`, err);
+    return value;
+  }
+}
+
 /** Upload into `defaults/<Category>/` so the image shows in the categorized picker. */
 export async function uploadCoverImage(
   buffer: Buffer,

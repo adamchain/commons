@@ -3047,6 +3047,18 @@ export const store = {
     mongoMirror.upsertCommunityPost(row);
     return row;
   },
+
+  updateCommunityPost(
+    id: string,
+    patch: Partial<Pick<CommunityPostRecord, "image">>,
+  ): CommunityPostRecord | undefined {
+    const row = snapshot.communityPosts.find((p) => p.id === id);
+    if (!row) return undefined;
+    Object.assign(row, patch);
+    persist();
+    mongoMirror.upsertCommunityPost(row);
+    return row;
+  },
   setCommunityPostApprovalStatus(
     id: string,
     status: "approved" | "rejected",

@@ -7,6 +7,7 @@ import { rankPlansForUser } from "../lib/recommend.js";
 import { combinedNeighborhoodScope, demoPlanHiddenFrom, planVisibleToViewer, userHoods, } from "../lib/feedScope.js";
 import { distanceMiles, userOrigin } from "../lib/geo.js";
 import { toImageUrl, fromImageUrl } from "../lib/imageCache.js";
+import { maybeUploadToGcs } from "../lib/gcs.js";
 import { ALL_INTERESTS, } from "../types/shared.js";
 import { emit } from "../lib/notify.js";
 import { joinAlertBody, joinAlertIsInterested } from "../lib/joinAlerts.js";
@@ -526,13 +527,15 @@ plansRouter.post("/", requireAuth, async (req, res) => {
             .filter((id) => id && id !== userId && Boolean(store.findUserById(id))))).slice(0, 80)
         : [];
     // Cover photo is required to post a plan.
-    const flyerDataUrl = normalizeFlyerDataUrl(req.body?.flyerDataUrl);
-    if (!flyerDataUrl) {
+    const rawFlyer = normalizeFlyerDataUrl(req.body?.flyerDataUrl);
+    if (!rawFlyer) {
         res.status(400).json({ error: "A photo is required." });
         return;
     }
+    const flyerDataUrl = await maybeUploadToGcs(rawFlyer, "plan-flyers");
     // Optional event flyer/poster — distinct from the cover, shown on the plan.
-    const flyerAttachmentDataUrl = normalizeFlyerDataUrl(req.body?.flyerAttachmentDataUrl);
+    const rawAttachment = normalizeFlyerDataUrl(req.body?.flyerAttachmentDataUrl);
+    const flyerAttachmentDataUrl = rawAttachment ? await maybeUploadToGcs(rawAttachment, "plan-flyers") : undefined;
     // Optional shareable link. Preview text and image are fetched here, not
     // taken from the client, so a pasted link can't smuggle arbitrary content.
     let flyerLinkUrl;
@@ -782,7 +785,7 @@ plansRouter.patch("/:id", requireAuth, async (req, res) => {
         else {
             const normalized = normalizeFlyerDataUrl(raw);
             if (normalized)
-                patch.flyerDataUrl = normalized;
+                patch.flyerDataUrl = await maybeUploadToGcs(normalized, "plan-flyers");
         }
     }
     if (req.body?.flyerAttachmentDataUrl !== undefined) {
@@ -792,7 +795,7 @@ plansRouter.patch("/:id", requireAuth, async (req, res) => {
         else {
             const normalized = normalizeFlyerDataUrl(raw);
             if (normalized)
-                patch.flyerAttachmentDataUrl = normalized;
+                patch.flyerAttachmentDataUrl = await maybeUploadToGcs(normalized, "plan-flyers");
         }
     }
     if (req.body?.flyerLinkUrl !== undefined) {
@@ -1130,14 +1133,15 @@ plansRouter.post("/:id/lock", requireAuth, async (req, res) => {
     // Cover chosen at lock-in (upload or library). Null clears; omit leaves the
     // existing flyer alone. A plan still needs a photo once it's locked in.
     const flyerInBody = req.body?.flyerDataUrl;
-    const flyerPatch = flyerInBody === null || flyerInBody === ""
-        ? { flyerDataUrl: undefined }
-        : flyerInBody !== undefined
-            ? (() => {
-                const normalized = normalizeFlyerDataUrl(flyerInBody);
-                return normalized ? { flyerDataUrl: normalized } : {};
-            })()
-            : {};
+    let flyerPatch = {};
+    if (flyerInBody === null || flyerInBody === "") {
+        flyerPatch = { flyerDataUrl: undefined };
+    }
+    else if (flyerInBody !== undefined) {
+        const normalized = normalizeFlyerDataUrl(flyerInBody);
+        if (normalized)
+            flyerPatch = { flyerDataUrl: await maybeUploadToGcs(normalized, "plan-flyers") };
+    }
     const nextFlyer = "flyerDataUrl" in flyerPatch ? flyerPatch.flyerDataUrl : plan.flyerDataUrl;
     if (!nextFlyer) {
         res.status(400).json({ error: "A photo is required." });
@@ -1171,7 +1175,7 @@ plansRouter.post("/:id/lock", requireAuth, async (req, res) => {
         else {
             const normalized = normalizeFlyerDataUrl(raw);
             if (normalized)
-                patch.flyerAttachmentDataUrl = normalized;
+                patch.flyerAttachmentDataUrl = await maybeUploadToGcs(normalized, "plan-flyers");
         }
     }
     if (req.body?.flyerLinkUrl !== undefined) {

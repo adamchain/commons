@@ -12,6 +12,7 @@ import {
 import { rateLimit } from "../middleware/rateLimit.js";
 import { requireAuth } from "../middleware/requireAuth.js";
 import { toImageUrl, fromImageUrl } from "../lib/imageCache.js";
+import { maybeUploadToGcs } from "../lib/gcs.js";
 import { INVITE_CODES_PER_USER, normalizeInviteCode, store } from "../store.js";
 import type { UserRecord } from "../store.js";
 import { createUser, deleteUser, findUserByPhone, findUserById, updateUser, type UserPatch } from "../userRepo.js";
@@ -490,9 +491,11 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
   if (Array.isArray(req.body?.interests)) patch.interests = req.body.interests;
   if (typeof req.body?.avatarSeed === "string") patch.avatarSeed = req.body.avatarSeed;
   if (typeof req.body?.avatarStyle === "string") patch.avatarStyle = req.body.avatarStyle;
-  // fromImageUrl: if the client re-sent the proxy URL we served, store the
-  // original base64 back rather than a link to ourselves.
-  if (typeof req.body?.avatarPhotoDataUrl === "string") patch.avatarPhotoDataUrl = fromImageUrl(req.body.avatarPhotoDataUrl);
+  // fromImageUrl: if the client re-sent the proxy URL we served, rehydrate to
+  // base64 first; then maybeUploadToGcs pushes new base64 to GCS and returns a
+  // stable URL. GCS URLs and nulls pass through both calls unchanged.
+  if (typeof req.body?.avatarPhotoDataUrl === "string")
+    patch.avatarPhotoDataUrl = await maybeUploadToGcs(fromImageUrl(req.body.avatarPhotoDataUrl), "avatars");
   if (req.body?.avatarPhotoDataUrl === null) patch.avatarPhotoDataUrl = null;
   if (typeof req.body?.avatarParams === "string") patch.avatarParams = req.body.avatarParams;
   if (req.body?.avatarParams === null) patch.avatarParams = null;
@@ -566,13 +569,17 @@ authRouter.patch("/me", requireAuth, async (req, res) => {
     }
     const photos: string[] = [];
     for (const raw of incoming) {
-      // Kept photos come back as the proxy URL we served — rehydrate to base64.
+      // Kept photos come back as the proxy URL or GCS URL we served — rehydrate
+      // proxy hashes to base64 so maybeUploadToGcs can upload them. GCS URLs
+      // pass through fromImageUrl and maybeUploadToGcs unchanged.
       const item = typeof raw === "string" ? fromImageUrl(raw) : raw;
-      if (typeof item !== "string" || !item.startsWith("data:image/") || item.length > 450_000) {
+      const isGcsUrl = typeof item === "string" && (item.startsWith("https://") || item.startsWith("http://"));
+      const isDataUrl = typeof item === "string" && item.startsWith("data:image/") && item.length <= 450_000;
+      if (!isGcsUrl && !isDataUrl) {
         res.status(400).json({ error: "Couldn't use one of those photos. Try a smaller image." });
         return;
       }
-      photos.push(item);
+      photos.push(await maybeUploadToGcs(item, "profile-photos"));
     }
     patch.profilePhotos = photos;
   }

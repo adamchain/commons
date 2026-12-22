@@ -6,6 +6,7 @@ import { userToPublic, planSummary } from "./plans.js";
 import { inlineMessages } from "./chat.js";
 import { mentionedUserIds } from "../lib/mentions.js";
 import { toImageUrl } from "../lib/imageCache.js";
+import { maybeUploadToGcs } from "../lib/gcs.js";
 import { emit } from "../lib/notify.js";
 import { listAdminPhones } from "../lib/adminPhones.js";
 import { isQaOrTestCommunityName } from "../lib/qaCommunities.js";
@@ -333,7 +334,7 @@ communitiesRouter.post("/", requireAuth, async (req, res) => {
     const name = String(req.body?.name ?? "").trim().slice(0, 80);
     const description = String(req.body?.description ?? "").trim().slice(0, 2000);
     const categories = parseCommunityCategories(req.body?.categories, typeof req.body?.category === "string" ? req.body.category : null);
-    const coverImage = parseCoverImage(req.body?.coverImage);
+    const rawCover = parseCoverImage(req.body?.coverImage);
     const screeningRaw = req.body?.screeningQuestion;
     const screeningQuestion = typeof screeningRaw === "string" && screeningRaw.trim()
         ? screeningRaw.trim().slice(0, 280)
@@ -342,10 +343,11 @@ communitiesRouter.post("/", requireAuth, async (req, res) => {
         res.status(400).json({ error: "Name and description are required" });
         return;
     }
-    if (!coverImage) {
+    if (!rawCover) {
         res.status(400).json({ error: "A cover photo is required" });
         return;
     }
+    const coverImage = await maybeUploadToGcs(rawCover, "community-covers");
     if (categories.length === 0) {
         res.status(400).json({ error: "Pick at least one category (up to 3)" });
         return;
@@ -609,7 +611,7 @@ communitiesRouter.patch("/:id", requireAuth, async (req, res) => {
             res.status(400).json({ error: "Couldn't use that image. Try another." });
             return;
         }
-        patch.coverImage = parsed;
+        patch.coverImage = await maybeUploadToGcs(parsed, "community-covers");
     }
     if ("screeningQuestion" in (req.body ?? {})) {
         const s = req.body.screeningQuestion;
@@ -1157,7 +1159,8 @@ communitiesRouter.post("/:id/posts", requireAuth, async (req, res) => {
     }
     const content = String(req.body?.content ?? "").trim().slice(0, 4000);
     const rawImage = typeof req.body?.image === "string" ? req.body.image : "";
-    const image = rawImage.startsWith("data:image/") && rawImage.length < 1_600_000 ? rawImage : null;
+    const parsedImage = rawImage.startsWith("data:image/") && rawImage.length < 1_600_000 ? rawImage : null;
+    const image = parsedImage ? await maybeUploadToGcs(parsedImage, "community-posts") : null;
     if (!content && !image) {
         res.status(400).json({ error: "Write something to post" });
         return;

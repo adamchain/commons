@@ -2143,6 +2143,15 @@ export const store = {
         mongoMirror.upsertCommunityPost(row);
         return row;
     },
+    updateCommunityPost(id, patch) {
+        const row = snapshot.communityPosts.find((p) => p.id === id);
+        if (!row)
+            return undefined;
+        Object.assign(row, patch);
+        persist();
+        mongoMirror.upsertCommunityPost(row);
+        return row;
+    },
     setCommunityPostApprovalStatus(id, status) {
         const row = snapshot.communityPosts.find((p) => p.id === id && !p.deletedAt);
         if (!row)
