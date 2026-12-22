@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { api } from "../api/http";
+import { api, isAuthFailure } from "../api/http";
 import { prefetchFeedPlans } from "../lib/feedPrefetch";
 import { ensurePushRegistered } from "../lib/push";
 import type { MeDTO } from "../types/shared";
@@ -28,8 +28,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const me = await api<MeDTO>("/api/auth/me");
       setUser(me);
       void ensurePushRegistered();
-    } catch {
-      setUser(null);
+    } catch (err) {
+      // Only clear the session on a real auth failure (401). Transient errors
+      // like a 503 during server boot must not log the user out — their token
+      // is still valid and the server will be ready within ~50 seconds.
+      if (isAuthFailure(err)) setUser(null);
     } finally {
       setLoading(false);
     }
