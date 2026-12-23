@@ -5,7 +5,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
 import { connectMongo } from "./lib/db.js";
-import { hydrateSnapshotFromMongo, restoreHappenedOutcomes } from "./hydrate.js";
+import { hydrateImagesFromMongo, hydrateSnapshotFromMongo, restoreHappenedOutcomes } from "./hydrate.js";
 import { warmAdminDashboardLogs } from "./lib/adminDashboard.js";
 import { warmCoverCatalog } from "./lib/coverCatalog.js";
 import { adminAuthRouter } from "./routes/adminAuth.js";
@@ -369,9 +369,20 @@ async function finishBoot(): Promise<void> {
   await seedIfEmpty();
   startNudgeSchedulers({ deferMs: isProduction ? 60_000 : 0 });
   warmCoverCatalog();
-  primeImages();
   bootReady = true;
   console.log(`[boot] ready in ${Date.now() - started}ms`);
+
+  // User and plan image fields (avatars, flyers) are excluded from slim hydrate
+  // while any remaining base64 blobs exist in MongoDB. Load them in background.
+  void (async () => {
+    try {
+      await hydrateImagesFromMongo();
+      primeImages();
+      console.log("[boot] images primed");
+    } catch (err) {
+      console.error("[boot] image hydrate failed", err);
+    }
+  })();
 
   // Category cleanup and happened-outcome restore write to Mongo. Run them
   // after the API is serving so a slow scan cannot keep boot from finishing.

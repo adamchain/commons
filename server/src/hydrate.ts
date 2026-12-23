@@ -121,9 +121,9 @@ export async function hydrateSnapshotFromMongo(): Promise<boolean> {
       reports,
       helpTickets,
     ] = await Promise.all([
-      timedFind("users", () => UserModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(), true),
+      timedFind("users", () => UserModel.find({}).select("-avatarPhotoDataUrl -profilePhotos").maxTimeMS(HYDRATE_MAX_MS).lean(), true),
       timedFind("neighborhoods", () => NeighborhoodModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(), true),
-      timedFind("plans", () => PlanModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(), true),
+      timedFind("plans", () => PlanModel.find({}).select("-flyerDataUrl -flyerAttachmentDataUrl").maxTimeMS(HYDRATE_MAX_MS).lean(), true),
       timedFind("participations", () => ParticipationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
       timedFind("conversations", () => ConversationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
       timedFind("messages", () => MessageModel.find({}).sort({ _id: -1 }).limit(HYDRATE_MESSAGE_LIMIT).maxTimeMS(HYDRATE_MAX_MS).lean()),
