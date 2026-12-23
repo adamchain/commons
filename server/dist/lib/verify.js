@@ -1,4 +1,5 @@
 import twilio from "twilio";
+import { PhoneVerificationModel } from "../models/PhoneVerification.js";
 /** Account SID, auth token, and Verify Service SID (Console → Verify → Services). */
 export function isTwilioVerifyConfigured() {
     return Boolean(process.env.TWILIO_ACCOUNT_SID?.trim() &&
@@ -31,10 +32,26 @@ export function verificationStillOpen(to) {
  * in flight, or within the cooldown, does not ask Twilio again — a new
  * verification cancels the previous code, which is how a retry was marking
  * the text the person actually received as expired.
+ *
+ * The cooldown is persisted to MongoDB so a server restart doesn't clear it
+ * and accidentally cancel a code the user is about to enter.
  */
 export async function startPhoneVerification(to) {
+    // Fast path: in-memory check (same process lifetime).
     if (verificationStillOpen(to))
         return { reused: true };
+    // Durable check: survives server restarts.
+    try {
+        const cutoff = new Date(Date.now() - SEND_COOLDOWN_MS);
+        const row = await PhoneVerificationModel.findOne({ phone: to, sentAt: { $gte: cutoff } }).lean();
+        if (row) {
+            recentSends.set(to, row.sentAt.getTime());
+            return { reused: true };
+        }
+    }
+    catch {
+        // DB unavailable — fall through; in-memory cooldown still guards this process.
+    }
     const existing = sendsInFlight.get(to);
     if (existing) {
         await existing;
@@ -44,8 +61,15 @@ export async function startPhoneVerification(to) {
     const task = getClient()
         .verify.v2.services(sid)
         .verifications.create({ to, channel: "sms" })
-        .then(() => {
-        recentSends.set(to, Date.now());
+        .then(async () => {
+        const now = Date.now();
+        recentSends.set(to, now);
+        try {
+            await PhoneVerificationModel.updateOne({ phone: to }, { $set: { sentAt: new Date(now) } }, { upsert: true });
+        }
+        catch {
+            // Best-effort: in-memory cooldown still works for this process lifetime.
+        }
     });
     sendsInFlight.set(to, task);
     try {

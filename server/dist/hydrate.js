@@ -56,14 +56,14 @@ export async function hydrateSnapshotFromMongo() {
         // Run all slim-record queries in parallel. critical=true collections rethrow
         // on failure so the outer catch returns false and index.ts retries the whole
         // hydrate. Non-critical collections return [] on failure so a single slow
-        // secondary collection never blocks boot. Image bytes are excluded here and
-        // loaded in a second pass (hydrateImagesFromMongo) after bootReady is true.
+        // secondary collection never blocks boot. Image fields are now GCS URLs
+        // (small strings) so they are included here — no second-pass hydrate needed.
         // messages sorts by _id (always indexed) instead of createdAt (string field,
         // no standalone index) so the sort is O(log n) rather than a full scan.
         const [users, neighborhoods, plans, participations, conversations, messages, planSuggestions, feedback, declines, dropouts, logs, notifications, relationships, inviteCodes, cardImages, communities, communityMembers, communityPosts, communityPostLikes, devices, interestForums, forumMemberships, forumPosts, forumReplies, forumPostLikes, reports, helpTickets,] = await Promise.all([
-            timedFind("users", () => UserModel.find({}).select("-avatarPhotoDataUrl -profilePhotos").maxTimeMS(HYDRATE_MAX_MS).lean(), true),
+            timedFind("users", () => UserModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(), true),
             timedFind("neighborhoods", () => NeighborhoodModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(), true),
-            timedFind("plans", () => PlanModel.find({}).select("-flyerDataUrl -flyerAttachmentDataUrl").maxTimeMS(HYDRATE_MAX_MS).lean(), true),
+            timedFind("plans", () => PlanModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(), true),
             timedFind("participations", () => ParticipationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
             timedFind("conversations", () => ConversationModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
             timedFind("messages", () => MessageModel.find({}).sort({ _id: -1 }).limit(HYDRATE_MESSAGE_LIMIT).maxTimeMS(HYDRATE_MAX_MS).lean()),
@@ -76,9 +76,9 @@ export async function hydrateSnapshotFromMongo() {
             timedFind("relationships", () => RelationshipModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
             timedFind("inviteCodes", () => InviteCodeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
             timedFind("cardImages", () => CardImageModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
-            timedFind("communities", () => CommunityModel.find({}).select("-coverImage").maxTimeMS(HYDRATE_MAX_MS).lean(), true),
+            timedFind("communities", () => CommunityModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean(), true),
             timedFind("communityMembers", () => CommunityMemberModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
-            timedFind("communityPosts", () => CommunityPostModel.find({}).select("-image").maxTimeMS(HYDRATE_MAX_MS).lean()),
+            timedFind("communityPosts", () => CommunityPostModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
             timedFind("communityPostLikes", () => CommunityPostLikeModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
             timedFind("devices", () => DeviceModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),
             timedFind("interestForums", () => InterestForumModel.find({}).maxTimeMS(HYDRATE_MAX_MS).lean()),

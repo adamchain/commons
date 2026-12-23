@@ -5,7 +5,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
 import { connectMongo } from "./lib/db.js";
-import { hydrateImagesFromMongo, hydrateSnapshotFromMongo, restoreHappenedOutcomes } from "./hydrate.js";
+import { hydrateSnapshotFromMongo, restoreHappenedOutcomes } from "./hydrate.js";
 import { warmAdminDashboardLogs } from "./lib/adminDashboard.js";
 import { warmCoverCatalog } from "./lib/coverCatalog.js";
 import { adminAuthRouter } from "./routes/adminAuth.js";
@@ -343,21 +343,9 @@ async function finishBoot() {
     await seedIfEmpty();
     startNudgeSchedulers({ deferMs: isProduction ? 60_000 : 0 });
     warmCoverCatalog();
+    primeImages();
     bootReady = true;
     console.log(`[boot] ready in ${Date.now() - started}ms`);
-    // Images load after the gate opens. The base64 payloads are large enough
-    // that waiting would add 60+ seconds to boot. Users see placeholder avatars
-    // for a few seconds until primeImages() runs.
-    void (async () => {
-        try {
-            await hydrateImagesFromMongo();
-            primeImages();
-            console.log("[boot] images primed");
-        }
-        catch (err) {
-            console.error("[boot] image hydrate failed", err);
-        }
-    })();
     // Category cleanup and happened-outcome restore write to Mongo. Run them
     // after the API is serving so a slow scan cannot keep boot from finishing.
     try {
