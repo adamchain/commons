@@ -13,7 +13,7 @@ import { store } from "./store.js";
 /** Cap huge chat history so cold starts don't load the whole messages collection into RAM. */
 const HYDRATE_MESSAGE_LIMIT = Math.min(50_000, Math.max(5_000, Number(process.env.HYDRATE_MESSAGE_LIMIT ?? 20_000) || 20_000));
 const HYDRATE_MAX_MS = 45_000;
-const HYDRATE_QUERY_MS = 60_000;
+const HYDRATE_QUERY_MS = 300_000; // 5 min — allow MongoDB to recover from load spikes
 const IMAGE_BATCH = 200;
 function withTimeout(label, ms, promise) {
     return new Promise((resolve, reject) => {
