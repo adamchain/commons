@@ -200,7 +200,24 @@ export const mongoMirror = {
     },
     // Notifications
     upsertNotification(n) {
-        upsert(NotificationModel, n, `upsertNotification ${n.id}`);
+        if (!isMongoConnected())
+            return;
+        // Upsert by dedupKey (the semantic unique key) so that in-memory records
+        // whose UUID differs from the MongoDB copy don't trigger E11000 on insert.
+        const p = NotificationModel.updateOne({ dedupKey: n.dedupKey }, { $set: n }, { upsert: true })
+            .exec()
+            .catch((err) => {
+            // E11000 on the `id` unique index means the same notification exists
+            // in Mongo with an identical id but we tried to insert a second copy —
+            // safe to ignore, the data is already durable.
+            const code = typeof err === "object" && err !== null && "code" in err
+                ? err.code
+                : undefined;
+            if (code === 11000)
+                return;
+            fail(`upsertNotification ${n.id}`, err);
+        });
+        track(p);
     },
     // Relationships
     upsertRelationship(r) {

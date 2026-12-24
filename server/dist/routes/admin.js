@@ -4,6 +4,7 @@ import { isAdminPhone } from "../lib/adminPhones.js";
 import { isGcsConfigured, listDefaultCatalog, maybeUploadToGcs, parseDataUrl, uploadCoverImage } from "../lib/gcs.js";
 import { HELP_TICKET_SECTION_LABELS, store } from "../store.js";
 import { emit } from "../lib/notify.js";
+import { sendPushToUser } from "../lib/apns.js";
 import { listAllUsers, findUserById, findUsersByIds, deleteUser, updateUser } from "../userRepo.js";
 import { runBehaviorAgent, analyzeUserBehavior } from "../lib/behaviorAgent.js";
 import { communityCategoriesOf, normalizeCommunityCategory } from "../types/shared.js";
@@ -1374,5 +1375,19 @@ adminRouter.post("/backfill-images", async (_req, res) => {
         console.log(`[backfill] posts done — ${postImages} post images migrated`);
         console.log(`[backfill] complete — ${userAvatars + userPhotos + planFlyers + communityCovers + postImages} total images migrated to GCS`);
     })();
+});
+// POST /api/admin/broadcast — push a custom message to all users who have push enabled.
+adminRouter.post("/broadcast", async (req, res) => {
+    const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
+    if (!body) {
+        res.status(400).json({ error: "body is required" });
+        return;
+    }
+    const users = await listAllUsers();
+    const eligible = users.filter((u) => u.notificationPrefs?.pushEnabled !== false);
+    res.json({ ok: true, sending: eligible.length });
+    for (const user of eligible) {
+        void sendPushToUser(user.id, { title: "Commons", body, data: { kind: "adminBroadcast" } }).catch((err) => console.error("[broadcast] push failed for", user.id, err instanceof Error ? err.message : err));
+    }
 });
 export { adminRouter };
