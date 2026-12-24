@@ -1,0 +1,1 @@
+import{dt as e}from"./index-C9Cm0uaF.js";var t=e(`check`,[[`path`,{d:`M20 6 9 17l-5-5`,key:`1gmf2c`}]]);export{t};
