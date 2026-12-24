@@ -166,7 +166,7 @@ export async function renderStoryCardPng(input: StoryCardInput): Promise<string>
   // Instagram covers the top and bottom of a Story. Keep the whole card,
   // including the logo and the link, inside that clear area.
   const safeTop = 220;
-  const safeBottom = 280;
+  const safeBottom = 350;
   const pillGap = 28;
   const pillH = 88;
   const maxCardH = H - safeTop - safeBottom - pillGap - pillH;

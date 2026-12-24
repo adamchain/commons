@@ -104,16 +104,35 @@ export async function notifyNewPlan(plan: PlanRecord, host: UserRecord): Promise
     })
     .slice(0, cap);
 
-  const body = firstPost
-    ? `${name} posted their first plan, "${plan.title}"`
-    : `${name} posted "${plan.title}" — it lines up with what you're into`;
+  const hood = plan.neighborhoodId ? store.findNeighborhoodById(plan.neighborhoodId)?.name : null;
+  const dayLabel = (() => {
+    if (plan.isFlexibleDate || !plan.date || plan.date.startsWith("2099-12-31")) return null;
+    try {
+      const d = new Date(plan.date + "T12:00:00");
+      return d.toLocaleDateString("en-US", { weekday: "long" });
+    } catch { return null; }
+  })();
+
+  function interestBody(userId: string): string {
+    if (firstPost) return `${name} just posted their first plan — "${plan.title}"`;
+    let n = 0;
+    for (let i = 0; i < (plan.id + userId).length; i++) {
+      n = (n + ((plan.id + userId).charCodeAt(i))) % 3;
+    }
+    const title = plan.title;
+    const day = dayLabel ?? "soon";
+    const where = hood ?? "your neighborhood";
+    if (n === 0) return `Saw this and thought of you / ${title}, ${day}${hood ? ` in ${where}` : ""}. Want in?`;
+    if (n === 1) return `This one's very you / ${title}, ${day}. Tap to see who's going.`;
+    return `Your kind of plan / ${title}, ${day} in ${where}.`;
+  }
 
   await Promise.all(
     matches.map((user) =>
       emit({
         userId: user.id,
         kind: "interestMatch",
-        body,
+        body: interestBody(user.id),
         planId: plan.id,
         dedupKey: `interestMatch:${plan.id}:${user.id}`,
       }),

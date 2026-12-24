@@ -2009,12 +2009,69 @@ function Operations({
         <CommunitiesReview onChanged={onChanged} />
         <HelpTicketsReview />
         <ReportsReview />
+        <BroadcastPanel />
         <details className="fdash-card">
           <summary style={{ cursor: "pointer", fontWeight: 680 }}>Event card library</summary>
           <CardImagesManager />
         </details>
       </section>
     </>
+  );
+}
+
+function BroadcastPanel() {
+  const [body, setBody] = useState("");
+  const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [sending, setSending] = useState(false);
+
+  async function send() {
+    if (!body.trim() || sending) return;
+    if (!window.confirm(`Send this notification to all users?\n\n"${body.trim()}"`)) return;
+    setSending(true);
+    setStatus(null);
+    try {
+      const res = await api<{ ok: boolean; sending: number }>("/api/admin/broadcast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body: body.trim() }),
+      });
+      setStatus({ ok: true, message: `Sent to ${res.sending.toLocaleString()} users.` });
+      setBody("");
+    } catch (err) {
+      setStatus({ ok: false, message: err instanceof Error ? err.message : "Failed to send." });
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <article className="fdash-card">
+      <h2>Broadcast notification</h2>
+      <p className="fdash-muted" style={{ marginTop: 4 }}>Sends a push notification to all users with push enabled.</p>
+      <textarea
+        className="fdash-search"
+        style={{ marginTop: 10, width: "100%", minHeight: 72, resize: "vertical", fontFamily: "inherit" }}
+        placeholder="Notification message…"
+        value={body}
+        onChange={(e) => setBody(e.target.value)}
+        maxLength={200}
+      />
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}>
+        <button
+          type="button"
+          className="fdash-btn"
+          disabled={!body.trim() || sending}
+          onClick={() => void send()}
+        >
+          {sending ? "Sending…" : "Send to all"}
+        </button>
+        {status ? (
+          <span style={{ color: status.ok ? "var(--green, #3a7d44)" : "var(--red)", fontSize: 13 }}>
+            {status.message}
+          </span>
+        ) : null}
+      </div>
+    </article>
   );
 }
 

@@ -110,10 +110,10 @@ export function ShareSheet({ plan, isOwn = false, onClose }: { plan: PlanDTO; is
     }
   }
 
-  /** Copy the link for the Story sticker, then show the card she picks. */
-  async function openStory() {
-    await copyText(withJoinChannel(url, "instagram"));
+  /** Show the card picker immediately; copy the sticker link in the background. */
+  function openStory() {
     setStoryOpen(true);
+    void copyText(withJoinChannel(url, "instagram"));
   }
 
   async function openInstagram() {
